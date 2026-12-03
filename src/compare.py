@@ -6,7 +6,7 @@
 
 By default: CV rows only, committed runs only (git hash without -dirty), latest run per
 (experiment, author). Saves results/compare_<dataset>_<target>.csv and results/compare.png
-(error vs training energy).
+(error vs training energy); other modes save compare_<mode>_*.csv and compare_<mode>.png.
 """
 import argparse
 import glob
@@ -18,6 +18,7 @@ import pandas as pd
 
 matplotlib.use("Agg")  # file output only, no window
 import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
 
 COLUMNS = {  # log column -> table header
     "experiment": "experiment", "author": "author", "git_hash": "git", "mae": "MAE", "rmse": "RMSE", "bias": "bias",
@@ -53,23 +54,47 @@ def select(log: pd.DataFrame, mode: str, include_dirty: bool, keep_all: bool) ->
     return rows
 
 
-def plot(tables: dict[tuple[str, str], pd.DataFrame], path: Path) -> None:
-    fig, axes = plt.subplots(1, len(tables), figsize=(6 * len(tables), 4.5), squeeze=False)
+def _label_offsets(ax, xs: np.ndarray, ys: np.ndarray, step_px: float = 10.0) -> list[float]:
+    """Vertical label offsets (points) so that labels of nearby points do not overlap."""
+    ax.autoscale_view()
+    pixels = ax.transData.transform(np.c_[xs, ys])
+    placed: list[tuple[float, float]] = []
+    offsets = [0.0] * len(xs)
+    for i in np.lexsort((pixels[:, 1], pixels[:, 0])):
+        x, y = pixels[i]
+        dy = 3.0
+        while any(abs(x - px) < 70 and abs(y + dy - py) < step_px for px, py in placed):
+            dy += step_px
+        placed.append((x, y + dy))
+        offsets[i] = dy
+    return offsets
+
+
+def plot(tables: dict[tuple[str, str], pd.DataFrame], path: Path, title: str) -> None:
+    authors = sorted({a for table in tables.values() for a in table["author"]})
+    colors = {author: f"C{i % 10}" for i, author in enumerate(authors)}
+    fig, axes = plt.subplots(1, len(tables), figsize=(6 * len(tables), 4.8), squeeze=False)
     for ax, ((dataset, target), table) in zip(axes[0], tables.items()):
-        for author, group in table.groupby("author"):
-            ax.scatter(group["train_kWh"], group["mae"], s=40, label=author)
-            for _, row in group.iterrows():
-                ax.annotate(row["experiment"], (row["train_kWh"], row["mae"]), fontsize=7,
-                            xytext=(4, 3), textcoords="offset points")
-        if (table["train_kWh"] > 0).any():
+        table = table.dropna(subset=["train_kWh", "mae"])
+        ax.scatter(table["train_kWh"], table["mae"], s=40, c=[colors[a] for a in table["author"]])
+        energy = table["train_kWh"][table["train_kWh"] > 0]
+        log_x = len(energy) > 1 and energy.max() / energy.min() > 10  # log only when it spans a decade
+        if log_x:
             ax.set_xscale("log")
+        labels = table["experiment"] + (" k=" + table["k"].astype(int).astype(str) if "k" in table else "")
+        offsets = _label_offsets(ax, table["train_kWh"].to_numpy(float), table["mae"].to_numpy(float))
+        for label, x, y, dy in zip(labels, table["train_kWh"], table["mae"], offsets):
+            leader = dict(arrowstyle="-", lw=0.5, color="0.6") if dy > 3 else None  # displaced label: link it
+            ax.annotate(label, (x, y), fontsize=7, xytext=(5, dy), textcoords="offset points", arrowprops=leader)
         ax.set_title(f"{dataset} | {target}", fontsize=10)
-        ax.set_xlabel("training energy per fit (kWh, log)")
+        ax.set_xlabel(f"training energy per fit (kWh{', log' if log_x else ''})")
         ax.set_ylabel("MAE (macro over held-out cells)")
         ax.spines[["top", "right"]].set_visible(False)
-        ax.legend(fontsize=7, frameon=False, title="author", title_fontsize=7)
-    fig.suptitle("Error vs energy: lower-left is better", fontsize=11)
-    fig.tight_layout()
+    handles = [Line2D([], [], marker="o", linestyle="", color=colors[a], label=a) for a in authors]
+    fig.legend(handles=handles, loc="lower center", ncol=min(len(authors), 6), fontsize=8, frameon=False,
+               title="author", title_fontsize=8)  # outside the panels: never mistaken for a data point
+    fig.suptitle(title, fontsize=11)
+    fig.tight_layout(rect=(0, 0.1, 1, 1))
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, dpi=130)
     plt.close(fig)
@@ -96,13 +121,17 @@ def main() -> None:
             columns, order = list(COLUMNS), ["mae", "train_kWh"]
         tables[(dataset, target)] = group.sort_values(order)[columns].reset_index(drop=True)
 
+    # cv keeps the documented names; other modes get their own files, so they never overwrite the cv ones
+    prefix = "compare" if args.mode == "cv" else f"compare_{args.mode}"
+    sort_note = "per experiment and k" if args.mode == "sweep_k" else "sorted by MAE"
     for (dataset, target), table in tables.items():
-        print(f"\n== {dataset} | {target} | {args.mode} | {len(table)} rows, sorted by MAE ==")
+        print(f"\n== {dataset} | {target} | {args.mode} | {len(table)} rows, {sort_note} ==")
         with pd.option_context("display.width", 220, "display.max_columns", 20, "display.float_format", "{:.4g}".format):
             print(table.rename(columns=COLUMNS).to_string(index=False))
-        table.rename(columns=COLUMNS).to_csv(args.out / f"compare_{dataset}_{target}.csv", index=False)
-    plot(tables, args.out / "compare.png")
-    print(f"\nsaved {len(tables)} table(s) and {args.out / 'compare.png'}")
+        table.rename(columns=COLUMNS).to_csv(args.out / f"{prefix}_{dataset}_{target}.csv", index=False)
+    title = "Error vs energy per k training cells" if args.mode == "sweep_k" else "Error vs energy: lower-left is better"
+    plot(tables, args.out / f"{prefix}.png", title)
+    print(f"\nsaved {len(tables)} table(s) as {args.out / prefix}_<dataset>_<target>.csv and {args.out / prefix}.png")
 
 
 if __name__ == "__main__":
