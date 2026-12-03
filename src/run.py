@@ -68,9 +68,16 @@ def append_log(rows: list[dict], log_path: Path) -> None:
     new.to_csv(log_path, index=False)
 
 
+FILL_ME = "FILL ME"  # placeholder used in configs/_data_template.json
+
+
 def read_config(path: Path) -> dict:
     text = path.read_text(encoding="utf-8")
-    return json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
+    config = json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
+    todo = sorted(key for key, value in config.items() if value == FILL_ME)
+    if todo:
+        raise SystemExit(f"{path}: fill these keys first: {todo} (see the _comments in configs/_data_template.json)")
+    return config
 
 
 EXPERIMENT_KEYS = {"model", "features", "columns", "target", "params", "notes", "energy_repeats"}

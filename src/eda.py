@@ -4,8 +4,8 @@
 
 Uses only the adapter's two tables (measurements, targets) and the registered per-cycle feature sets,
 so it runs unchanged on any dataset that has an adapter. Writes into --out: report.md, figures/*.png
-(150 dpi), tables/*.csv, feature_decisions.{csv,md}, cv/ (comparison runs, own log); and the KEPT
-features as an experiment (default configs/experiments/eda_selected.yaml).
+(150 dpi), tables/*.csv, feature_decisions.{csv,md}, eda_selected.yaml (experiment with the KEEP
+features) and cv/ (nested-selection cross-validation). Nothing is written outside --out.
 """
 import argparse
 import json
@@ -28,7 +28,9 @@ from src.energy import make_tracker  # noqa: E402
 from src.features import DEFAULT_OBSERVABLE_WINDOW_S, FEATURE_SETS, build_features  # noqa: E402
 from src.load import drop_post_eol_rul, load  # noqa: E402
 from src.plugins import load_plugins  # noqa: E402
-from src.run import experiment_features, fit_model, git_author, git_hash, read_config, run_cv  # noqa: E402
+from src.metrics import macro_average, per_cell_scores  # noqa: E402
+from src.run import benchmark, fit_and_predict, fit_model, git_hash, labelled_cells, read_config  # noqa: E402
+from src.splits import make_splits  # noqa: E402
 
 DPI = 150
 OKABE_ITO = ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9", "#000000", "#F0E442"]
@@ -503,20 +505,81 @@ def section_raw_signals(rep: Report, m, cells, colors, conditions, lifetimes, wi
     return {"picks": picks, "finding": findings}
 
 
-def section_features(rep: Report, data, features, cells, colors) -> dict:
-    rep.section("5. Features vs targets")
-    targets = [t for t in ("SoH", "RUL") if data[t].notna().sum() >= MIN_ROWS]
+# ---------------------------------------------------------------- selection statistics (pure, reused per CV fold)
+def available_targets(data: pd.DataFrame) -> list[str]:
+    return [t for t in ("SoH", "RUL") if data[t].notna().sum() >= MIN_ROWS]
+
+
+def target_correlations(data: pd.DataFrame, features: list[str]) -> tuple[pd.DataFrame, dict, list[str]]:
+    """Spearman with each target: pooled, partial given cycle age, and per cell."""
+    targets = available_targets(data)
     rows, per_cell = [], {}
     for f in features:
         row = {"feature": f}
         for t in targets:
             row[f"rho_{t}"] = spearman(data[f], data[t])
             row[f"partial_{t}"] = np.nan if f == "cycle" else partial_spearman(data[f], data[t], data["cycle"])
-            cell_rho = {c: spearman(g[f], g[t]) for c, g in data.groupby("cell_id")}
-            per_cell[(f, t)] = pd.Series(cell_rho)
-            row[f"rho_{t}_cell_min"], row[f"rho_{t}_cell_max"] = np.nanmin(list(cell_rho.values()) or [np.nan]), np.nanmax(list(cell_rho.values()) or [np.nan])
+            cell_rho = pd.Series({c: spearman(g[f], g[t]) for c, g in data.groupby("cell_id")}, dtype=float)
+            per_cell[(f, t)] = cell_rho
+            valid = cell_rho.dropna()
+            row[f"rho_{t}_cell_min"] = valid.min() if len(valid) else np.nan
+            row[f"rho_{t}_cell_max"] = valid.max() if len(valid) else np.nan
         rows.append(row)
-    corr = pd.DataFrame(rows)
+    return pd.DataFrame(rows), per_cell, targets
+
+
+def redundancy_clusters(data: pd.DataFrame, all_features: list[str]) -> dict:
+    """Hierarchical clusters of |Spearman| between features. cycle is left out: redundancy with age is
+    what the partial correlation measures."""
+    features = [f for f in all_features if f != "cycle"]
+    corr = data[features].corr("spearman").fillna(0.0)
+    distance = (1 - corr.abs()).clip(lower=0).to_numpy().copy()  # pandas 3 arrays are read-only
+    np.fill_diagonal(distance, 0.0)
+    if len(features) > 1:
+        tree = linkage(squareform(distance, checks=False), method="average")
+        clusters = fcluster(tree, t=1 - REDUNDANT_RHO, criterion="distance")
+    else:
+        tree, clusters = None, np.ones(len(features), dtype=int)
+    return {"features": features, "corr": corr, "tree": tree, "clusters": clusters,
+            "cluster_of": {"cycle": 0, **dict(zip(features, (int(c) for c in clusters)))}}
+
+
+def stability_table(data: pd.DataFrame, features: list[str], per_cell: dict, corr: pd.DataFrame) -> pd.DataFrame:
+    """Per feature: share of cells with the pooled sign (each target) and spread of per-cell slopes vs SoH."""
+    rows = []
+    for f in features:
+        pooled = corr.set_index("feature").loc[f]
+        row = {"feature": f}
+        for t in ("SoH", "RUL"):
+            if (f, t) not in per_cell:
+                continue
+            valid = per_cell[(f, t)].dropna()
+            row[f"sign_agreement_{t}"] = float((np.sign(valid) == np.sign(pooled[f"rho_{t}"])).mean()) if len(valid) else np.nan
+        std = data[f].std()
+        slopes = []
+        for _, g in data.groupby("cell_id"):
+            g = g[[f, "SoH"]].dropna()
+            if len(g) >= MIN_ROWS and g[f].std() > 0 and std > 0:
+                slopes.append(np.polyfit((g[f] - data[f].mean()) / std, g["SoH"], 1)[0])
+        row["slope_mean"] = float(np.mean(slopes)) if slopes else np.nan
+        row["slope_std"] = float(np.std(slopes)) if len(slopes) > 1 else np.nan
+        row["slope_cv"] = row["slope_std"] / abs(row["slope_mean"]) if slopes and abs(row["slope_mean"]) > 1e-12 else np.nan
+        row["cells_used"] = len(slopes)
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def select_features(data: pd.DataFrame, features: list[str], set_of: dict, set_cost: dict, n_set: dict) -> pd.DataFrame:
+    """The full selection (sections 5-8) on the given rows only: used per training fold for a leak-free CV."""
+    corr, per_cell, _ = target_correlations(data, features)
+    redundancy = redundancy_clusters(data, features)
+    stability = stability_table(data, features, per_cell, corr)
+    return decide(data, features, corr, stability, redundancy["cluster_of"], redundancy["corr"], set_of, set_cost, n_set)
+
+
+def section_features(rep: Report, data, features, cells, colors) -> dict:
+    rep.section("5. Features vs targets")
+    corr, per_cell, targets = target_correlations(data, features)
     order = corr.assign(key=corr["partial_SoH"].abs().fillna(-1)).sort_values("key")["feature"].tolist()
 
     fig, axes = plt.subplots(1, len(targets), figsize=(5.5 * len(targets), 0.32 * len(features) + 2), squeeze=False, sharey=True)
@@ -601,17 +664,8 @@ def section_features(rep: Report, data, features, cells, colors) -> dict:
 
 def section_redundancy(rep: Report, data, all_features) -> dict:
     rep.section("6. Redundancy")
-    # cycle is left out: redundancy with age is what the partial correlation (section 5) measures
-    features = [f for f in all_features if f != "cycle"]
-    corr = data[features].corr("spearman").fillna(0.0)
-    distance = (1 - corr.abs()).clip(lower=0).to_numpy().copy()  # pandas 3 arrays are read-only
-    np.fill_diagonal(distance, 0.0)
-    if len(features) > 1:
-        tree = linkage(squareform(distance, checks=False), method="average")
-        clusters = fcluster(tree, t=1 - REDUNDANT_RHO, criterion="distance")
-    else:
-        tree, clusters = None, np.array([1])
-    cluster_of = {"cycle": 0, **dict(zip(features, (int(c) for c in clusters)))}
+    red = redundancy_clusters(data, all_features)
+    features, corr, tree, clusters, cluster_of = red["features"], red["corr"], red["tree"], red["clusters"], red["cluster_of"]
     fig = plt.figure(figsize=(0.5 * len(features) + 4, 0.5 * len(features) + 4.5))
     if tree is not None:
         ax_d = fig.add_axes((0.15, 0.78, 0.7, 0.15))
@@ -657,27 +711,7 @@ def section_redundancy(rep: Report, data, all_features) -> dict:
 
 def section_stability(rep: Report, data, features, cells, colors, per_cell, corr) -> dict:
     rep.section("7. Stability across cells")
-    rows = []
-    for f in features:
-        pooled = corr.set_index("feature").loc[f]
-        row = {"feature": f}
-        for t in ("SoH", "RUL"):
-            if (f, t) not in per_cell:
-                continue
-            valid = per_cell[(f, t)].dropna()
-            row[f"sign_agreement_{t}"] = float((np.sign(valid) == np.sign(pooled[f"rho_{t}"])).mean()) if len(valid) else np.nan
-        std = data[f].std()
-        slopes = []
-        for _, g in data.groupby("cell_id"):
-            g = g[[f, "SoH"]].dropna()
-            if len(g) >= MIN_ROWS and g[f].std() > 0 and std > 0:
-                slopes.append(np.polyfit((g[f] - data[f].mean()) / std, g["SoH"], 1)[0])
-        row["slope_mean"] = float(np.mean(slopes)) if slopes else np.nan
-        row["slope_std"] = float(np.std(slopes)) if len(slopes) > 1 else np.nan
-        row["slope_cv"] = row["slope_std"] / abs(row["slope_mean"]) if slopes and abs(row["slope_mean"]) > 1e-12 else np.nan
-        row["cells_used"] = len(slopes)
-        rows.append(row)
-    stability = pd.DataFrame(rows)
+    stability = stability_table(data, features, per_cell, corr)
     matrix = pd.DataFrame({f: per_cell[(f, "SoH")] for f in features}).T.reindex(columns=cells)
     fig, ax = plt.subplots(figsize=(0.6 * len(cells) + 4, 0.35 * len(features) + 2))
     image = ax.imshow(matrix.to_numpy(float), cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
@@ -773,129 +807,182 @@ def decide(data, features, corr, stability, cluster_of, redundancy_corr, set_of,
     return table.assign(beyond_leader=beyond, decision=decisions, reason=reasons)
 
 
-def section_decision(rep: Report, args, config, data, columns, features, decisions, set_cost) -> dict:
+def model_params() -> dict[str, dict]:
+    """ridge / lgbm params from the committed reference experiments, so the comparison matches them."""
+    folder = Path("configs/experiments")
+    return {name: (yaml.safe_load((folder / f"{name}.yaml").read_text(encoding="utf-8")) or {}).get("params", {})
+            if (folder / f"{name}.yaml").exists() else {} for name in ("ridge", "lgbm")}
+
+
+def nested_selection_cv(args, config, data, features, set_of, set_cost, n_set, fold_selections) -> tuple[pd.DataFrame, dict]:
+    """CV where the selection is redone on the training cells of each fold: held-out cells never choose features."""
+    targets = available_targets(data)
+    splits = make_splits(labelled_cells(data), config.get("split", {"kind": "loco"}))
+    params = model_params()
+    tracker = make_tracker({**config.get("tracker", {}), **({"kind": args.tracker} if args.tracker else {})})
+    tracker.start()
+    predictions, selection_cost = [], []
+    try:
+        for i, (train_cells, test_cells) in enumerate(splits):
+            with tracker.measure(f"selection:fold{i}") as cost:
+                fold = select_features(data[data["cell_id"].isin(train_cells)], features, set_of, set_cost, n_set)
+            selection_cost.append(cost)
+            keep = fold.loc[(fold["decision"] == "KEEP") & (fold["feature"] != "cycle"), "feature"].tolist()
+            maybe = fold.loc[fold["decision"] == "MAYBE", "feature"].tolist()
+            fold_selections.append({"fold": i, "test_cells": ",".join(test_cells), "keep": keep, "maybe": maybe})
+            variants = {"all": features, "selected": ["cycle"] + keep, "selected+maybe": ["cycle"] + keep + maybe}
+            for model in ("ridge", "lgbm"):
+                experiment = {"name": model, "model": model, "params": params[model], "energy_repeats": None}
+                for target in targets:
+                    for variant, columns in variants.items():
+                        fit = fit_and_predict(data, columns, target, experiment, train_cells, test_cells)
+                        if fit:
+                            predictions.append(fit["predictions"].assign(model=model, variant=variant, target=target,
+                                                                         fold=i, n_features=len(columns)))
+        # energy: one benchmark per (model, variant) on the first fold with that fold's selection, ~2 s of work each
+        first = fold_selections[0]
+        costs = {}
+        for model in ("ridge", "lgbm"):
+            for variant, columns in {"all": features, "selected": ["cycle"] + first["keep"],
+                                     "selected+maybe": ["cycle"] + first["keep"] + first["maybe"]}.items():
+                experiment = {"name": f"{variant}_{model}", "model": model, "params": params[model]}
+                labelled = data[data["cell_id"].isin(splits[0][0]) & data[targets[0]].notna()]
+                start = time.perf_counter()
+                fit_model(experiment, targets[0], labelled, columns)
+                experiment["energy_repeats"] = int(np.clip(np.ceil(ENERGY_BUDGET_S / max(time.perf_counter() - start, 1e-4)),
+                                                           5, args.energy_repeats))
+                costs[(model, variant)] = benchmark(data, columns, targets[0], experiment, *splits[0], tracker, args.energy_repeats)
+    finally:
+        tracker.stop()
+    preds = pd.concat(predictions, ignore_index=True)
+    rows = []
+    for (model, variant, target), group in preds.groupby(["model", "variant", "target"], sort=False):
+        cost = costs[(model, variant)]
+        rows.append({"model": model, "features": variant, "target": target,
+                     "n_features": f"{group.groupby('fold')['n_features'].first().min()}–{group.groupby('fold')['n_features'].first().max()}"
+                     if group["n_features"].nunique() > 1 else str(group["n_features"].iloc[0]),
+                     **macro_average(per_cell_scores(group[["cell_id", "y_true", "y_pred"]])),
+                     "train_kWh": cost["train_kWh"], "train_wall_s": cost["train_wall_s"],
+                     "infer_kWh_per_sample": cost["infer_kWh_per_sample"], "energy_repeats": cost["energy_repeats"]})
+    overhead = {"selection_s_per_fold": float(np.mean([c["wall_s"] for c in selection_cost])),
+                "selection_kWh_per_fold": float(np.mean([c["kWh"] for c in selection_cost])), "folds": len(splits)}
+    (args.out / "cv").mkdir(parents=True, exist_ok=True)
+    preds.to_csv(args.out / "cv" / "nested_predictions.csv", index=False)
+    return pd.DataFrame(rows), overhead
+
+
+def section_decision(rep: Report, args, config, data, columns, features, decisions, set_of, set_cost, n_set) -> dict:
     rep.section("8. Feature decision table")
     kept = decisions.loc[(decisions["decision"] == "KEEP") & (decisions["feature"] != "cycle"), "feature"].tolist()
     maybe = decisions.loc[decisions["decision"] == "MAYBE", "feature"].tolist()
-    shown = decisions[["feature", "set", "rho_SoH", "partial_SoH", "partial_RUL", "sign_agreement", "slope_cv",
-                       "cluster", "beyond_leader", "cost_s_per_feature", "decision", "reason"]]
+    targets = available_targets(data)
+
+    comparison, overhead, fold_selections = None, None, []
+    if not args.skip_cv:
+        comparison, overhead = nested_selection_cv(args, config, data, features, set_of, set_cost, n_set, fold_selections)
+        n_folds = len(fold_selections)
+        decisions["kept_in_folds"] = decisions["feature"].map(
+            lambda f: "all" if f == "cycle" else f"{sum(f in s['keep'] for s in fold_selections)}/{n_folds}")
+        decisions["maybe_in_folds"] = decisions["feature"].map(
+            lambda f: "" if f == "cycle" else f"{sum(f in s['maybe'] for s in fold_selections)}/{n_folds}")
+    shown = decisions[[c for c in ["feature", "set", "rho_SoH", "partial_SoH", "partial_RUL", "sign_agreement", "slope_cv",
+                                   "cluster", "beyond_leader", "cost_s_per_feature", "kept_in_folds", "decision", "reason"]
+                       if c in decisions]]
     decisions.to_csv(args.out / "feature_decisions.csv", index=False)
     (args.out / "feature_decisions.md").write_text(markdown_table(shown, 3) + "\n", encoding="utf-8")
     rep.text(f"Rule: at most one feature per redundancy cluster (the one with the highest mean |partial ρ| x sign "
              f"agreement, cheaper on near-ties); KEEP if |partial ρ| ≥ {STRONG_PARTIAL} on SoH or RUL, the pooled sign "
              f"holds in ≥ {STABLE_SIGNS:.0%} of cells on every target and per-cell slopes agree (CV ≤ {STABLE_CV}); "
              f"MAYBE for partial evidence, or for a cluster member that still adds |partial ρ| ≥ {STRONG_PARTIAL} beyond "
-             f"age and the cluster's kept feature (column beyond_leader); DROP otherwise. cycle is always kept. Result: "
-             f"{len(kept)} kept besides cycle ({fmt_cells(kept)}), {len(maybe)} maybe, "
-             f"{int((decisions['decision'] == 'DROP').sum())} dropped.")
+             f"age and the cluster's kept feature (column beyond_leader); DROP otherwise. cycle is always kept. "
+             f"This table uses all labelled cells (it describes the dataset); kept_in_folds shows how often the same "
+             f"rule, rerun on each CV training fold, keeps the feature. Result on all cells: {len(kept)} kept besides "
+             f"cycle ({fmt_cells(kept)}), {len(maybe)} maybe, {int((decisions['decision'] == 'DROP').sum())} dropped.")
     rep.table(shown, "feature_decisions_report")
 
     selected_sets = [name for name, cols in columns.items() if any(c in kept for c in cols)] or list(columns)[:1]
-    experiments_dir = Path("configs/experiments")
-    params = {name: (yaml.safe_load((experiments_dir / f"{name}.yaml").read_text(encoding="utf-8")) or {}).get("params", {})
-              if (experiments_dir / f"{name}.yaml").exists() else {} for name in ("ridge", "lgbm")}
-    targets = [t for t in ("SoH", "RUL") if data[t].notna().sum() >= MIN_ROWS]
-    spec = {"model": "ridge", "features": selected_sets, "columns": kept, "target": targets, "params": params["ridge"],
+    spec = {"model": "ridge", "features": selected_sets, "columns": kept, "target": targets, "params": model_params()["ridge"],
             "notes": f"written by src.eda on {datetime.now():%Y-%m-%d} from dataset '{config['dataset']}': KEEP features only"}
     args.experiment_out.parent.mkdir(parents=True, exist_ok=True)
-    maybe_note = (f"# MAYBE features (not selected, worth a bake-off experiment): {maybe}\n" if maybe else "")
+    maybe_note = f"# MAYBE features (not selected, worth a bake-off experiment): {maybe}\n" if maybe else ""
     args.experiment_out.write_text(maybe_note + yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
-    rep.text(f"Selected experiment written to `{args.experiment_out.as_posix()}` (ridge, features {kept or 'cycle only'}).")
-    if args.skip_cv:
-        return {"kept": kept, "comparison": None, "finding": f"{len(kept)} feature(s) kept besides cycle."}
+    rep.text(f"Selected experiment written to `{args.experiment_out.as_posix()}` (ridge, features {kept or 'cycle only'}): "
+             f"run it with `python -m src.run cv --config <data config> --experiment {args.experiment_out.as_posix()}`.")
+    if comparison is None:
+        return {"kept": kept, "comparison": None, "finding": f"{len(kept)} feature(s) kept besides cycle ({fmt_cells(kept)})."}
 
-    all_sets = list(columns)
-    variants = [("all", all_sets, None), ("selected", selected_sets, kept)]
-    if maybe:  # evidence for the MAYBE column: same models with KEEP + MAYBE features
-        plus = kept + [f for f in maybe if f != "cycle"]
-        variants.append(("selected+maybe", [n for n, cols in columns.items() if any(c in plus for c in cols)], plus))
-    experiments = []
-    for model in ("ridge", "lgbm"):
-        for label, sets, cols in variants:
-            experiments.append({"name": f"{label}_{model}", "file": "src.eda", "model": model, "feature_sets": sets,
-                                "columns": cols, "targets": targets, "params": params[model],
-                                "notes": f"eda {label} features", "energy_repeats": args.energy_repeats})
-    labelled = data[data[targets[0]].notna()]
-    for experiment in experiments:  # one timed fit sets the repeats, so tiny models are not below tracker resolution
-        start = time.perf_counter()
-        fit_model(experiment, targets[0], labelled, experiment_features(experiment, columns))
-        single = max(time.perf_counter() - start, 1e-4)
-        experiment["energy_repeats"] = int(np.clip(np.ceil(ENERGY_BUDGET_S / single), 5, args.energy_repeats))
-    run_dir = args.out / "cv"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    tracker_config = {**config.get("tracker", {}), **({"kind": args.tracker} if args.tracker else {})}
-    tracker = make_tracker(tracker_config)
-    tracker.start()
-    try:
-        base_row = {"run_id": datetime.now().strftime("%Y%m%d-%H%M%S"), "git_hash": git_hash(), "author": git_author(),
-                    "dataset": config["dataset"], "observable_window_s": config.get("observable_window_s")}
-        rows = run_cv(data, columns, config, experiments, tracker, args.energy_repeats, run_dir, base_row)
-    finally:
-        tracker.stop()
-    repeats_used = sorted({e["energy_repeats"] for e in experiments})
-    log = pd.DataFrame(rows)
-    log.to_csv(run_dir / "cv_log.csv", index=False)
-    comparison = log.assign(features=lambda d: d["experiment"].str.rsplit("_", n=1).str[0],
-                            n_features=lambda d: d["columns"].map(lambda c: len(c.split(",")) + 1 if c else len(features)))
-    comparison = comparison[["model", "features", "target", "n_features", "mae", "rmse", "bias", "train_kWh",
-                             "train_wall_s", "infer_kWh_per_sample", "model_size_kB"]]
+    variants = [v for v in ("all", "selected", "selected+maybe") if v in set(comparison["features"])]
+    if not any(s["maybe"] for s in fold_selections):  # identical to "selected": not worth a bar
+        variants = [v for v in variants if v != "selected+maybe"]
+        comparison = comparison[comparison["features"].isin(variants)]
+
+    def value(model: str, variant: str, target: str, column: str = "mae") -> float:
+        row = comparison[(comparison["model"] == model) & (comparison["features"] == variant) & (comparison["target"] == target)]
+        return float(row[column].iloc[0]) if len(row) else np.nan
+
+    def delta(model: str, target: str, variant: str, column: str = "mae") -> float:
+        a, b = value(model, "all", target, column), value(model, variant, target, column)
+        return b / a - 1 if a and not np.isnan(a) and not np.isnan(b) else np.nan
+
+    def energy_text(change: float) -> str:
+        return "n/a" if np.isnan(change) else ("comparable" if abs(change) < ENERGY_NOISE else f"{change:+.0%}")
 
     fig, axes = plt.subplots(1, len(targets) + 1, figsize=(4.6 * (len(targets) + 1), 4))
-    labels = [label for label, _, _ in variants]
-    width, x = 0.8 / len(labels), np.arange(2)
+    width, x = 0.8 / len(variants), np.arange(2)
     shade = {"all": "0.7", "selected": OKABE_ITO[0], "selected+maybe": OKABE_ITO[1]}
     for ax, metric, label in [(axes[i], t, f"{t} MAE (macro over held-out cells; {'SoH fraction' if t == 'SoH' else 'cycles'})")
-                              for i, t in enumerate(targets)] + [(axes[-1], "energy", "training energy per fit (kWh)")]:
-        for k, feats in enumerate(labels):
-            sub = comparison[comparison["features"] == feats]
-            if metric == "energy":
-                values = [sub[sub["model"] == m]["train_kWh"].mean() for m in ("ridge", "lgbm")]
-            else:
-                values = [sub[(sub["model"] == m) & (sub["target"] == metric)]["mae"].mean() for m in ("ridge", "lgbm")]
-            n = int(sub["n_features"].iloc[0]) if len(sub) else 0
-            ax.bar(x + (k - (len(labels) - 1) / 2) * width, values, width, color=shade[feats], edgecolor="0.25",
-                   label=f"{feats} features ({n})")
+                              for i, t in enumerate(targets)] + [(axes[-1], "train_kWh", "training energy per fit (kWh)")]:
+        for k, variant in enumerate(variants):
+            values = [value(m, variant, targets[0] if metric == "train_kWh" else metric, "train_kWh" if metric == "train_kWh" else "mae")
+                      for m in ("ridge", "lgbm")]
+            n = comparison.loc[comparison["features"] == variant, "n_features"].iloc[0]
+            ax.bar(x + (k - (len(variants) - 1) / 2) * width, values, width, color=shade[variant], edgecolor="0.25",
+                   label=f"{variant} features ({n})")
         ax.set_xticks(x, ["ridge", "lgbm"])
         ax.set_xlabel("model")
         ax.set_ylabel(label)
         tidy(ax)
     handles, legend_labels = axes[0].get_legend_handles_labels()
-    fig.legend(handles, legend_labels, loc="lower center", ncol=len(labels), fontsize=8, frameon=False)
+    fig.legend(handles, legend_labels, loc="lower center", ncol=len(variants), fontsize=8, frameon=False)
 
-    def delta(model: str, target: str, variant: str, column: str = "mae") -> float:
-        pick = lambda v: comparison[(comparison["model"] == model) & (comparison["features"] == v)
-                                    & (comparison["target"] == target)][column]
-        a, b = pick("all"), pick(variant)
-        return float(b.iloc[0] / a.iloc[0] - 1) if len(a) and len(b) and a.iloc[0] else np.nan
-
-    def energy_text(value: float) -> str:
-        return "n/a" if np.isnan(value) else ("comparable" if abs(value) < ENERGY_NOISE else f"{value:+.0%}")
-
-    parts = [f"{t} MAE {delta('ridge', t, 'selected'):+.0%} (ridge), {delta('lgbm', t, 'selected'):+.0%} (lgbm)" for t in targets]
-    energy = [energy_text(delta(m, targets[0], "selected", "train_kWh")) for m in ("ridge", "lgbm")]
-    plus_parts = ([f"{t} MAE {delta('ridge', t, 'selected+maybe'):+.0%} (ridge), {delta('lgbm', t, 'selected+maybe'):+.0%} (lgbm)"
-                   for t in targets] if maybe else [])
+    verdicts, recommend = [], []
+    for model in ("ridge", "lgbm"):
+        changes = {t: delta(model, t, "selected") for t in targets}
+        worse = {t: c for t, c in changes.items() if c > 0.02}
+        change_text = ", ".join(f"{t} {c:+.0%}" for t, c in changes.items())
+        if worse:
+            why = (" Regularized Ridge already handles redundancy: its L2 penalty shares weight across correlated "
+                   "features, so removing them only discards information." if model == "ridge" else
+                   " LightGBM already picks features through its splits, so pre-selection adds nothing.")
+            verdicts.append(f"For {model}, nested selection loses to all features ({change_text}).{why}")
+            recommend.append(f"{model}: all features")
+        else:
+            verdicts.append(f"For {model}, nested selection matches or beats all features ({change_text}) with fewer "
+                            f"features; training energy {energy_text(delta(model, targets[0], 'selected', 'train_kWh'))}.")
+            recommend.append(f"{model}: selected features")
     soh = targets[0]
-    title = (f"{len(kept) + 1} KEEP features vs all {len(features)}: {soh} MAE {delta('ridge', soh, 'selected'):+.0%} "
-             f"(ridge), {delta('lgbm', soh, 'selected'):+.0%} (lgbm)")
-    if maybe:
-        title += (f"; KEEP+MAYBE ({len(kept) + len(maybe) + 1}): {delta('ridge', soh, 'selected+maybe'):+.0%}, "
-                  f"{delta('lgbm', soh, 'selected+maybe'):+.0%}")
-    titled(fig, title + f"; training energy {energy[0]} (ridge), {energy[1]} (lgbm)")
+    titled(fig, f"Nested selection vs all {len(features)} features: {soh} MAE {delta('ridge', soh, 'selected'):+.0%} (ridge), "
+                f"{delta('lgbm', soh, 'selected'):+.0%} (lgbm); use {', '.join(recommend)}")
     fig.tight_layout(rect=(0, 0.07, 1, 1))
-    rep.text("Cross-validation with the data config's split, all features vs the selected ones, for ridge and "
-             f"lgbm. Energy: {repeats_used[0]}–{repeats_used[-1]} repeated fits per measurement (about "
-             f"{ENERGY_BUDGET_S:g} s of work each); differences under ±{ENERGY_NOISE:.0%} are within run-to-run noise and "
-             f"reported as comparable. Training energy, selected vs all: {energy[0]} (ridge), {energy[1]} (lgbm). "
-             f"Selected vs all: " + "; ".join(parts)
-             + (f". Selected + MAYBE ({fmt_cells(maybe)}) vs all: " + "; ".join(plus_parts) if maybe else "") + ".")
+    plus = ""
+    if "selected+maybe" in variants:
+        plus = (" With the MAYBE features added (also chosen per fold): "
+                + "; ".join(f"{m} " + ", ".join(f"{t} {delta(m, t, 'selected+maybe'):+.0%}" for t in targets)
+                            for m in ("ridge", "lgbm")) + ".")
+    rep.text(f"Honest comparison: the selection rule above is rerun inside each of the {overhead['folds']} training folds "
+             f"(nested), so the held-out cells never influence which features are chosen; the descriptive table above is "
+             f"not used for scoring. " + " ".join(verdicts) + plus
+             + f" Selection overhead: {overhead['selection_s_per_fold']:.2f} s per fold. Energy: about {ENERGY_BUDGET_S:g} s "
+             f"of work per measurement; differences under ±{ENERGY_NOISE:.0%} are within run-to-run noise.")
     rep.table(comparison, "cv_comparison")
-    rep.figure(fig, "cv_comparison", "Macro MAE per target and training energy per fit, with all features (grey), "
-               "the EDA-selected KEEP features (blue)" + (" and KEEP + MAYBE (orange)" if maybe else "")
-               + ", for ridge and lgbm. Lower is better on every panel.")
-    finding = (f"{len(kept)} feature(s) kept besides cycle ({fmt_cells(kept)}), {len(maybe)} maybe ({fmt_cells(maybe)}). "
-               f"Selected vs all: " + "; ".join(parts) + "."
-               + (f" Selected + MAYBE vs all: " + "; ".join(plus_parts) + "." if maybe else ""))
+    folds = pd.DataFrame([{"fold": s["fold"], "test_cells": s["test_cells"], "keep": ", ".join(s["keep"]) or "-",
+                           "maybe": ", ".join(s["maybe"]) or "-"} for s in fold_selections])
+    rep.table(folds, "nested_fold_selection")
+    rep.figure(fig, "cv_comparison", "Macro MAE per target and training energy per fit with all features (grey), the "
+               "features selected inside each training fold (blue)" + (" and the fold's KEEP + MAYBE (orange)"
+               if "selected+maybe" in variants else "") + ", for ridge and lgbm. Lower is better on every panel.")
+    finding = (f"{len(kept)} feature(s) kept on all cells ({fmt_cells(kept)}). "
+               + " ".join(v.split(".")[0] + "." for v in verdicts))
     return {"kept": kept, "comparison": comparison, "finding": finding}
 
 
@@ -951,7 +1038,8 @@ def run_eda(measurements: pd.DataFrame, targets: pd.DataFrame, config: dict, arg
     s6 = step("6 redundancy", section_redundancy, rep, data, features)
     s7 = step("7 stability", section_stability, rep, data, features, cells, colors, s5["per_cell"], s5["corr"])
     decisions = decide(data, features, s5["corr"], s7["stability"], s6["cluster_of"], s6["corr"], set_of, set_cost, n_set)
-    s8 = step("8 decision + cv", section_decision, rep, args, config, data, columns, features, decisions, set_cost)
+    s8 = step("8 decision + nested cv", section_decision, rep, args, config, data, columns, features, decisions,
+              set_of, set_cost, n_set)
 
     total = time.perf_counter() - started
     header = [f"# EDA report: {config['dataset']}", "",
@@ -971,13 +1059,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", required=True, type=Path, help="data config (.json or .yaml)")
     parser.add_argument("--out", required=True, type=Path, help="output folder, e.g. results/eda/<dataset>/")
-    parser.add_argument("--experiment-out", type=Path, default=Path("configs/experiments/eda_selected.yaml"),
-                        help="where to write the experiment with the KEPT features")
+    parser.add_argument("--experiment-out", type=Path,
+                        help="where to write the KEEP-features experiment (default: <out>/eda_selected.yaml, git-excluded)")
     parser.add_argument("--energy-repeats", type=int, default=200,
                         help="max fits per energy measurement in the cv comparison (fewer for slow models: ~2 s of work)")
     parser.add_argument("--tracker", help="tracker kind for the cv comparison (codecarbon | none | module:Class)")
     parser.add_argument("--skip-cv", action="store_true", help="skip the all-vs-selected cross-validation")
     args = parser.parse_args()
+    args.experiment_out = args.experiment_out or args.out / "eda_selected.yaml"  # results/ is excluded: tree stays clean
     config = read_config(args.config)
     args.out.mkdir(parents=True, exist_ok=True)
     measurements, targets = load(config)

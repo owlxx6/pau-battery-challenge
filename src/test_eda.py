@@ -56,7 +56,8 @@ class EdaSmokeTest(unittest.TestCase):
             kept = decisions.loc[(decisions["decision"] == "KEEP") & (decisions["feature"] != "cycle"), "feature"]
             for feature in kept:
                 self.assertIn(feature, experiment)
-            self.assertTrue((out / "cv" / "cv_log.csv").exists())
+            self.assertTrue((out / "cv" / "nested_predictions.csv").exists())  # leak-free nested selection CV
+            self.assertIn("nested", report)
 
 
 if __name__ == "__main__":

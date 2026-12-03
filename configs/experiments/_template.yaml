@@ -2,11 +2,11 @@
 # One experiment = one idea: a registered model + registered feature sets + target(s) + params.
 # Files starting with "_" are skipped when a whole folder is passed to --experiment.
 
-model: example_knn        # registered with @register_model (built-in: median_life, ridge, elasticnet, lgbm)
+model: ridge              # registered with @register_model (built-in: median_life, ridge, elasticnet, lgbm; example: example_knn)
 features: [base]          # registered with @register_cycle_features (built-in: base); "cycle" is always included
 # columns: [v_drop, temp_rise]  # optional: keep only these columns of the sets above (src.eda writes this)
 target: [SoH, RUL]        # SoH, RUL, or both
 params:                   # handed to your build(cfg) as cfg, plus cfg["target"] and cfg["feature_names"]
-  n_neighbors: 10
+  alpha: 1.0              # ridge: L2 strength
 notes: "one line: the hypothesis this experiment tests"
 # energy_repeats: 50      # optional: fits per energy measurement (default 200), lower it for slow models
