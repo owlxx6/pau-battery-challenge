@@ -1,6 +1,6 @@
 """Feature sets: one row per (cell_id, cycle cutoff), from data observable at that cutoff only.
 
-Preferred, O(n) in cycles: a per-cycle feature set, in your own file src/plugins/<name>.py:
+Add a per-cycle feature set (O(n) in cycles) in your own file src/plugins/<name>.py:
 
     from src.features import register_cycle_features
 
@@ -17,14 +17,8 @@ cycle per cell, so row c of `past` holds cycle c-1. Both are indexed by (cell_id
 combine() returns a frame on the same index. Allowed along cycles, per cell
 (groupby(level="cell_id")): cumsum, cummax, expanding, trailing rolling, shift(k >= 0), first row.
 Never: whole-group mean/transform, bfill, shift(-k), centered windows (the leak tests catch them).
-Without combine, the features are the `now` stats.
-
-Simple but O(n^2), for quick prototypes: a per-cutoff feature set
-
-    @register_features("name")
-    def compute(measurements: pd.DataFrame, cutoff: int) -> pd.DataFrame:  # one row per cell_id
-
-where `measurements` only holds what is observable at `cutoff` (see observable_at), cell_id categorical.
+Without combine, the features are the `now` stats. observable_at() defines what "observable at
+a cutoff" means; the per-cycle path applies the same rule (window on the cutoff cycle, past cycles only).
 
 src/test_features.py runs the leakage tests on every registered feature set automatically.
 `cycle` (the cutoff itself, i.e. age) is always added as a feature by the framework.
@@ -41,9 +35,8 @@ DEFAULT_OBSERVABLE_WINDOW_S = 120.0
 
 @dataclass(frozen=True)
 class FeatureSet:
-    summarize: Callable[[pd.DataFrame], dict] | None = None                      # per-cycle sets
-    combine: Callable[[pd.DataFrame, pd.DataFrame], pd.DataFrame] | None = None  # per-cycle sets
-    compute: Callable[[pd.DataFrame, int], pd.DataFrame] | None = None           # per-cutoff sets
+    summarize: Callable[[pd.DataFrame], dict]
+    combine: Callable[[pd.DataFrame, pd.DataFrame], pd.DataFrame] | None = None
 
 
 FEATURE_SETS: dict[str, FeatureSet] = {}
@@ -63,10 +56,10 @@ def register_cycle_features(name: str, combine: Callable | None = None):
 
 
 def register_features(name: str):
-    def decorator(compute):
-        _register(name, FeatureSet(compute=compute))
-        return compute
-    return decorator
+    """Removed: the per-cutoff API cost O(n^2) in cycles."""
+    raise NotImplementedError(
+        f"register_features({name!r}) was removed (one call per cutoff, O(n^2) in cycles). Use "
+        "@register_cycle_features(name, combine=...) on a summarize(cycle) function: see src/plugins/_example.py")
 
 
 def get_feature_set(name: str):
@@ -96,30 +89,6 @@ def observable_at(measurements: pd.DataFrame, cutoff: int, window_s: float | Non
     if window_s is not None:
         in_cutoff_cycle &= time_s <= window_s
     return measurements[reaches_cutoff & ((cycle < cutoff) | in_cutoff_cycle)]
-
-
-def _check_output(name: str, out: pd.DataFrame, cells: np.ndarray) -> pd.DataFrame:
-    if not isinstance(out, pd.DataFrame):
-        raise TypeError(f"feature set {name!r} must return a DataFrame, got {type(out).__name__}")
-    if "cell_id" in out.columns:
-        out = out.set_index("cell_id")
-    if set(out.index) != set(cells) or out.index.duplicated().any():
-        raise ValueError(f"feature set {name!r} must return exactly one row per observed cell")
-    clash = RESERVED_COLUMNS & set(out.columns)
-    if clash:
-        raise ValueError(f"feature set {name!r} uses reserved column names {sorted(clash)}")
-    return out
-
-
-def _per_cutoff_block(measurements: pd.DataFrame, name: str, compute: Callable, window_s: float | None) -> pd.DataFrame:
-    """O(n^2): one call per cutoff on the observable data."""
-    parts = []
-    for cutoff in sorted(measurements["cycle"].unique()):
-        observed = observable_at(measurements, cutoff, window_s)
-        cells = observed.loc[observed["cycle"] == cutoff, "cell_id"].unique()
-        out = _check_output(name, compute(observed, int(cutoff)), cells)
-        parts.append(out.assign(cycle=int(cutoff)).rename_axis("cell_id").reset_index())
-    return pd.concat(parts, ignore_index=True)
 
 
 def _cycle_blocks(measurements: pd.DataFrame, window_s: float | None) -> pd.DataFrame:
@@ -161,18 +130,14 @@ def build_features(measurements: pd.DataFrame, feature_sets: list[str],
                    window_s: float | None = DEFAULT_OBSERVABLE_WINDOW_S) -> tuple[pd.DataFrame, dict[str, list[str]]]:
     """Returns ([cell_id, cycle, <features>...], {set name: its columns}). Each set is computed once."""
     measurements = measurements.sort_values(["cell_id", "cycle", "time_s"], kind="stable").reset_index(drop=True)
-    # categorical cell_id: integer codes keep the per-cutoff loop cheap (no string hashing/copies)
-    measurements["cell_id"] = measurements["cell_id"].astype("category")
+    measurements["cell_id"] = measurements["cell_id"].astype("category")  # integer codes: cheap block detection
     sets = {name: get_feature_set(name) for name in dict.fromkeys(feature_sets)}
-    blocks = _cycle_blocks(measurements, window_s) if any(fs.summarize for fs in sets.values()) else None
+    blocks = _cycle_blocks(measurements, window_s)
 
     frame = None
     columns: dict[str, list[str]] = {}
     for name, feature_set in sets.items():
-        if feature_set.summarize is not None:
-            block = _per_cycle_block(measurements, name, feature_set, blocks)
-        else:
-            block = _per_cutoff_block(measurements, name, feature_set.compute, window_s)
+        block = _per_cycle_block(measurements, name, feature_set, blocks)
         block["cell_id"] = block["cell_id"].astype(str)
         block["cycle"] = block["cycle"].astype(int)
         columns[name] = [c for c in block.columns if c not in ("cell_id", "cycle")]

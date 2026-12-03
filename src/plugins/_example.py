@@ -4,7 +4,7 @@ Files starting with "_" are not auto-loaded, so this example never shows up in r
 (the tests import it explicitly to check that it keeps working).
 
 Bake-off workflow:
-  1. src/plugins/<your_idea>.py       one @register_model and/or one @register_features
+  1. src/plugins/<your_idea>.py       one @register_model and/or one @register_cycle_features
   2. configs/experiments/<name>.yaml  copy configs/experiments/_template.yaml
   3. python -m unittest discover -s src -p "test_*.py"   leakage + model contract tests
   4. commit, then: python -m src.run cv --config <data config> --experiment configs/experiments/<name>.yaml
@@ -65,7 +65,3 @@ def summarize(cycle: pd.DataFrame) -> dict[str, float]:
     early = cycle[cycle["time_s"] <= 30]
     return {"v30": float(early["voltage_V"].iloc[-1]) if len(early) else np.nan}
 
-
-# Quick prototype alternative, O(n^2) in cycles (one call per cutoff on the observable data):
-#   @register_features("name")
-#   def compute(measurements: pd.DataFrame, cutoff: int) -> pd.DataFrame:  # one row per cell_id
