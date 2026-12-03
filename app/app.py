@@ -26,9 +26,9 @@ def list_cv_runs() -> list[str]:
 
 
 @st.cache_data
-def load_run(run_id: str, target: str, model: str) -> tuple[pd.DataFrame, pd.DataFrame] | None:
+def load_run(run_id: str, target: str, experiment: str) -> tuple[pd.DataFrame, pd.DataFrame] | None:
     run_dir = RESULTS / "runs" / run_id
-    preds, explain = run_dir / f"preds_{target}_{model}.csv", run_dir / f"explain_{target}_{model}.csv"
+    preds, explain = run_dir / f"preds_{target}_{experiment}.csv", run_dir / f"explain_{target}_{experiment}.csv"
     if not preds.exists():
         return None
     return pd.read_csv(preds), pd.read_csv(explain)
@@ -45,21 +45,39 @@ def band_halfwidth(preds: pd.DataFrame, cell: str) -> float:
     return float(np.quantile(np.abs(others.y_pred - others.y_true), BAND_QUANTILE)) if len(others) else np.nan
 
 
-def models_in_run(run_id: str) -> list[str]:
+def experiments_in_run(run_id: str) -> list[str]:
+    """Experiments with SoH predictions in this run (the chart is a SoH chart)."""
     names = {p.stem.split("_", 2)[2] for p in (RESULTS / "runs" / run_id).glob("preds_SoH_*.csv")}
     order = ["ridge", "lgbm", "elasticnet", "median_life"]
-    return sorted(names, key=lambda n: order.index(n) if n in order else len(order))
+    return sorted(names, key=lambda n: (order.index(n) if n in order else -1, n))
+
+
+def data_config(run_id: str) -> dict:
+    config = json.loads((RESULTS / "runs" / run_id / "config.json").read_text(encoding="utf-8"))
+    return config.get("data", config)  # older runs stored the data config at the top level
+
+
+EXPLAIN_TEXT = {
+    "linear": "exactly: base + contributions = prediction (coefficient x standardized feature)",
+    "treeshap": "exactly: base + contributions = prediction (TreeSHAP)",
+    "custom": "with the model's own explain() method",
+    "occlusion": "approximately: change in prediction when the feature is set to its training median (not additive)",
+}
 
 
 runs = list_cv_runs()
 if not runs:
-    st.error("No run found. Run first: python -m src.run --config configs/nasa.json")
+    st.error("No CV run found. Run first: python -m src.run cv --config <data config> --experiment configs/experiments")
     st.stop()
 
 with st.sidebar:
     st.header("Settings")
     run_id = st.selectbox("Run", runs)
-    model = st.selectbox("Model", models_in_run(run_id))
+    experiments = experiments_in_run(run_id)
+    if not experiments:
+        st.error("This run has no SoH predictions.")
+        st.stop()
+    model = st.selectbox("Experiment", experiments)
     soh = load_run(run_id, "SoH", model)
     rul = load_run(run_id, "RUL", model)
     cells = sorted(soh[0].cell_id.unique())
@@ -67,9 +85,9 @@ with st.sidebar:
     cell_soh = soh[0][soh[0].cell_id == cell].sort_values("cycle")
     cycle = st.slider("Observed up to cycle", int(cell_soh.cycle.min()), int(cell_soh.cycle.max()), int(cell_soh.cycle.max()))
 
-config = json.loads((RESULTS / "runs" / run_id / "config.json").read_text(encoding="utf-8"))
+config = data_config(run_id)
 st.title(f"Cell {cell}: state of health and remaining life")
-st.caption(f"Model **{model}** · run {run_id} · predictions made without ever training on {cell}")
+st.caption(f"Experiment **{model}** · run {run_id} · predictions made without ever training on {cell}")
 
 # ---------------------------------------------------------------- SoH chart + RUL
 left, right = st.columns([3, 1])
@@ -98,6 +116,13 @@ with right:
         rul_now = rul_rows.iloc[0]
         st.metric("Estimated RUL", f"{rul_now.y_pred:.0f} cycles", f"true {rul_now.y_true:.0f}", delta_color="off")
         st.caption(f"{int(BAND_QUANTILE * 100)}% band: {max(rul_now.y_pred - rul_band, 0):.0f} – {rul_now.y_pred + rul_band:.0f} cycles")
+    elif rul is None:
+        st.metric("Estimated RUL", "n/a")
+        st.caption("This run has no RUL model.")
+    elif (rul[0].cell_id == cell).any():
+        st.metric("Estimated RUL", "n/a")
+        st.caption(f"Past end of life (EOL at cycle {int(rul[0].loc[rul[0].cell_id == cell, 'cycle'].max())}): "
+                   "RUL is undefined after EOL, so these cycles are not trained or scored.")
     else:
         st.metric("Estimated RUL", "n/a")
         st.caption("This cell never reached end of life in the data (censored), so RUL was not trained or scored on it.")
@@ -115,29 +140,34 @@ ax.set_xlabel("contribution to predicted SoH (base %.3f)" % float(row["base"]))
 ax.spines[["top", "right"]].set_visible(False)
 explain_left, explain_right = st.columns([2, 1])
 explain_left.pyplot(fig, clear_figure=True)
-explain_right.markdown(
-    "Green raises the predicted SoH, red lowers it. Base + all contributions = prediction exactly "
-    "(standardized coefficients for linear models, TreeSHAP for LightGBM)."
-)
+method = row.get("method", "linear")
+explain_right.markdown(f"Green raises the predicted SoH, red lowers it. Explained {EXPLAIN_TEXT.get(method, method)}.")
 
 # ---------------------------------------------------------------- cost panel
+def fmt(value: float, scale: float, unit: str, digits: int = 2) -> str:
+    return "not measured" if pd.isna(value) else f"{value * scale:.{digits}f} {unit}"
+
+
 st.subheader("Compute and energy cost")
 log = load_log()
-cost = log[(log.run_id == run_id) & (log.model == model)] if not log.empty else pd.DataFrame()
-if cost.empty:
-    st.info("No cost entry in results/log.csv for this run.")
+key = "experiment" if "experiment" in log else "model"
+cost = log[(log.run_id == run_id) & (log[key] == model)] if not log.empty else pd.DataFrame()
+if cost.empty or "train_kWh" not in cost:
+    st.info("No per-stage cost entry in results/log.csv for this run (older log format).")
 else:
     soh_cost = cost[cost.target == "SoH"].iloc[0]
     c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Training time / fit", f"{soh_cost.train_time_s * 1000:.1f} ms")
-    c2.metric("Inference / sample", f"{soh_cost.infer_time_per_sample_ms * 1000:.1f} µs")
-    c3.metric("Model size", f"{soh_cost.model_size_kB:.1f} kB")
-    c4.metric("Energy / training", f"{soh_cost.energy_train_kWh * 1e6:.2f} mWh")
-    c5.metric("CO₂ (whole SoH eval)", f"{soh_cost.co2_total_kg * 1e6:.2f} mg")
-    st.caption(f"Measured with {soh_cost.tracker} (CPU power estimated on this machine; country mix: "
-               f"{config.get('tracker', {}).get('country_iso_code', 'n/a')}). Scores for {model}: "
+    c1.metric("Training / fit", fmt(soh_cost.train_wall_s, 1000, "ms", 1))
+    c2.metric("Inference / sample", fmt(soh_cost.infer_ms_per_sample, 1000, "µs", 1))
+    c3.metric("Model size", fmt(soh_cost.model_size_kB, 1, "kB", 1))
+    c4.metric("Energy / training", fmt(soh_cost.train_kWh, 1e6, "mWh", 3))
+    c5.metric("CO₂ / training", fmt(soh_cost.train_gCO2, 1000, "mg", 3))
+    st.caption(f"Per call, averaged over {int(soh_cost.energy_repeats)} repeated fits/predictions. "
+               f"Tracker: {soh_cost.tracker} (CPU power estimated on this machine; country mix: "
+               f"{config.get('tracker', {}).get('country_iso_code', 'n/a')}). Whole run: "
+               f"{fmt(soh_cost.run_total_kWh, 1e6, 'mWh')}, {fmt(soh_cost.run_total_wall_s, 1, 's', 1)}. "
                f"SoH MAE {soh_cost.mae:.3f} macro over held-out cells.")
     with st.expander("All models in this run"):
-        columns = ["target", "model", "mae", "rmse", "bias", "train_time_s", "infer_time_per_sample_ms",
-                   "model_size_kB", "energy_total_kWh"]
+        columns = ["target", key, "mae", "rmse", "bias", "train_kWh", "train_wall_s", "infer_kWh_per_sample",
+                   "infer_ms_per_sample", "model_size_kB"]
         st.dataframe(log[log.run_id == run_id][columns], hide_index=True)
