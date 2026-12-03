@@ -4,6 +4,7 @@
 
 model: example_knn        # registered with @register_model (built-in: median_life, ridge, elasticnet, lgbm)
 features: [base]          # registered with @register_cycle_features (built-in: base); "cycle" is always included
+# columns: [v_drop, temp_rise]  # optional: keep only these columns of the sets above (src.eda writes this)
 target: [SoH, RUL]        # SoH, RUL, or both
 params:                   # handed to your build(cfg) as cfg, plus cfg["target"] and cfg["feature_names"]
   n_neighbors: 10
