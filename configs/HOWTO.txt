@@ -1,0 +1,54 @@
+HOW TO USE THE PIPELINE (bake-off)
+==================================
+Commands run from the repo root. Windows: .venv\Scripts\python ...   macOS/Linux: .venv/bin/python ...
+
+1. SETUP (once)
+   python -m venv .venv                      (Python >= 3.11)
+   .venv\Scripts\python -m pip install -r requirements.txt
+   python -m unittest discover -s src -p "test_*.py"      -> all tests must pass
+   Windows Smart App Control may block a new DLL on first import ("DLL load failed ... application
+   control policy"): run the command again, it passes once the DLL is checked.
+   Git: only src/ app/ configs/ requirements.txt are tracked. Keep data/, results/, models/, notes
+   and *.md local (add patterns to .git/info/exclude, never a committed .gitignore).
+
+2. DATA CONFIG (once per dataset)
+   Copy configs/_data_template.json to configs/<dataset>.json and replace every "FILL ME"
+   (the _comments block explains each key). Raw files go in data/raw/<dataset>/ (git-excluded).
+   The adapter src/adapters/<dataset>.py turns raw files into the two common tables
+   (schema at the top of src/load.py): measurements [cell_id, cycle, time_s, voltage_V,
+   current_A (discharge < 0), temperature_C] and targets [cell_id, cycle, SoH, RUL].
+
+3. ADD YOUR IDEA (your branch only)
+   git switch <your-name>   then   git pull
+   a. Copy src/plugins/_example.py to src/plugins/<idea>.py and keep what you need:
+      - a model: ONE function  @register_model("name") def build(cfg) -> sklearn estimator
+        (cfg = YAML params + cfg["target"] + cfg["feature_names"])
+      - a feature set: @register_cycle_features("name", combine=...) on summarize(cycle) -> dict
+        summarize() sees ONE cycle; combine(now, past) builds history with causal ops only
+        (cumsum, expanding, trailing rolling, shift >= 0). The leakage tests check every set.
+   b. Copy configs/experiments/_template.yaml to configs/experiments/<idea>.yaml
+      (model, features, optional columns, target, params, notes).
+   c. Run the tests (step 1). Commit: src.run refuses uncommitted changes unless --allow-dirty,
+      so every logged result maps to a commit.
+   Never edit src/load.py, splits.py, metrics.py, run.py: the pipeline is shared and locked.
+
+4. RUN
+   Cross-validation, scores + energy appended to results/log.csv:
+     python -m src.run cv --config configs/<dataset>.json --experiment configs/experiments/<idea>.yaml
+     --experiment also takes several files or a folder (configs/experiments runs every *.yaml except _*)
+   Data efficiency (k training cells):
+     python -m src.run sweep-k --config configs/<dataset>.json --experiment configs/experiments/ridge.yaml
+   Exploratory analysis (figures, findings, feature selection, nested CV), writes results/eda/<dataset>/:
+     python -m src.eda --config configs/<dataset>.json --out results/eda/<dataset>/
+     then try its selection: --experiment results/eda/<dataset>/eda_selected.yaml
+   Predictions on test cells (one experiment per target), writes results/predictions_<run_id>.csv
+   and models/<run_id>.joblib:
+     python -m src.run predict --config configs/<dataset>.json --experiment configs/experiments/ridge.yaml --test-cells C1,C2
+   Bake-off table + results/compare.png (committed runs only, latest per experiment and author):
+     python -m src.compare results/log.csv path/to/teammate_log.csv
+     --mode sweep_k for data-efficiency curves, --include-dirty to see scratch runs
+   Prototype UI (reads the latest cv run in results/runs/):
+     python -m streamlit run app/app.py
+
+5. SHARE
+   Send your results/log.csv to whoever builds the comparison, and open a PR from your branch into dev.

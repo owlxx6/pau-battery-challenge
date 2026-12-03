@@ -1,0 +1,30 @@
+{
+  "_comments": {
+    "how_to_use": "Copy to configs/<dataset>.json and replace every \"FILL ME\" (src.run and src.eda refuse to start while one is left). Keys starting with _ are ignored.",
+    "dataset": "REQUIRED. Adapter name: the pipeline loads src/adapters/<dataset>.py, e.g. daher.",
+    "data_dir": "REQUIRED. Folder with the raw files, under data/ (git-excluded), e.g. data/raw/daher.",
+    "cells": "OPTIONAL. List of cell ids to load, if the adapter reads it. Omit it to load every cell.",
+    "nominal_capacity_Ah": "REQUIRED when SoH is computed from capacity: rated capacity from the cell datasheet, in Ah.",
+    "soh_reference": "nominal = capacity / nominal_capacity_Ah; initial = capacity / the cell's own first-cycle capacity.",
+    "eol_soh": "REQUIRED. End-of-life SoH threshold from the challenge definition, as a fraction (0.8 = 80%).",
+    "observable_window_s": "Seconds of the current cycle a model may read at prediction time (default 120). null = the whole cycle (only if the task gives full cycles).",
+    "split": "How cells are split for cross-validation: {\"kind\": \"loco\"} leave-one-cell-out; {\"kind\": \"group_kfold\", \"k\": 5} for many cells; {\"kind\": \"fixed\", \"test_cells\": [...]}.",
+    "sweep_k": "Data-efficiency experiment: training-set sizes ks (number of cells), random subsets per k, seed.",
+    "energy": "repeats = calls per energy measurement (train and inference cost = N calls / N).",
+    "tracker": "{\"kind\": \"codecarbon\", country_iso_code, tracking_mode process|machine}, {\"kind\": \"none\"} for wall time only, or {\"kind\": \"package.module:Class\"} for the organizers' tool.",
+    "results_dir": "Where log.csv and runs/ are written (git-excluded).",
+    "models_dir": "Where predict saves the fitted pipelines (git-excluded)."
+  },
+  "dataset": "FILL ME",
+  "data_dir": "FILL ME",
+  "nominal_capacity_Ah": "FILL ME",
+  "soh_reference": "nominal",
+  "eol_soh": "FILL ME",
+  "observable_window_s": 120,
+  "split": {"kind": "loco"},
+  "sweep_k": {"ks": [1, 2, 3], "repeats": 5, "seed": 0},
+  "energy": {"repeats": 200},
+  "tracker": {"kind": "codecarbon", "country_iso_code": "FRA", "tracking_mode": "process", "measure_power_secs": 1},
+  "results_dir": "results",
+  "models_dir": "models"
+}
