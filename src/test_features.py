@@ -1,20 +1,24 @@
-"""Leakage tests for features.py. Run: python -m unittest src.test_features -v"""
+"""Leakage tests, run automatically on EVERY registered feature set, on synthetic data only.
+
+    python -m unittest discover -s src -p "test_*.py" -v
+"""
 import unittest
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from src.features import FEATURE_COLUMNS, build_features
+import src.plugins._example  # noqa: F401  (keeps the example plugin tested)
+from src.features import FEATURE_SETS, build_features, observable_at
+from src.plugins import load_plugins
 
-FEATURE_CONFIG = {"v_at_s": 60.0, "drop_window_s": [10.0, 105.0], "early_window_s": 105.0}
+WINDOW_S = 120.0
 
 
-def synthetic_measurements(n_cells: int = 3, n_cycles: int = 12, seed: int = 0) -> pd.DataFrame:
+def synthetic_measurements(n_cells: int = 3, n_cycles: int = 14, seed: int = 0) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     parts = []
     for cell in range(n_cells):
-        for cycle in range(1, n_cycles + 1):
+        for cycle in range(1, n_cycles + 1 - cell):  # cells of different lengths
             duration = 3600.0 * (1.0 - 0.02 * cycle)  # fading capacity => shorter discharge
             time_s = np.arange(0.0, duration, 15.0)
             parts.append(pd.DataFrame({
@@ -28,65 +32,80 @@ def synthetic_measurements(n_cells: int = 3, n_cycles: int = 12, seed: int = 0) 
     return pd.concat(parts, ignore_index=True)
 
 
-def row(features: pd.DataFrame, cell: str, cycle: int) -> np.ndarray:
-    return features.loc[(features.cell_id == cell) & (features.cycle == cycle), FEATURE_COLUMNS].to_numpy(dtype=float)
+def features(measurements: pd.DataFrame, name: str) -> pd.DataFrame:
+    frame, _ = build_features(measurements, [name], WINDOW_S)
+    return frame.set_index(["cell_id", "cycle"]).sort_index()
 
 
-class NoFutureLeakage(unittest.TestCase):
-    def setUp(self) -> None:
-        self.measurements = synthetic_measurements()
-        self.full = build_features(self.measurements, FEATURE_CONFIG)
+def corrupt(measurements: pd.DataFrame, mask: pd.Series, seed: int = 1) -> pd.DataFrame:
+    out = measurements.copy()
+    rng = np.random.default_rng(seed)
+    for column in ["voltage_V", "current_A", "temperature_C"]:
+        out.loc[mask, column] = rng.normal(0, 100, int(mask.sum()))
+    return out
 
-    def test_truncating_future_cycles_does_not_change_row(self) -> None:
-        for cutoff in range(1, 13):
-            observed = self.measurements[self.measurements.cycle <= cutoff]
-            truncated = build_features(observed, FEATURE_CONFIG)
-            for cell in observed.cell_id.unique():
-                np.testing.assert_allclose(row(truncated, cell, cutoff), row(self.full, cell, cutoff),
-                                           err_msg=f"{cell} cycle {cutoff} depends on cycles > {cutoff}")
 
-    def test_corrupting_future_cycles_does_not_change_past_rows(self) -> None:
+class FirewallTest(unittest.TestCase):
+    def test_observable_rows_never_exceed_cutoff(self) -> None:
+        measurements = synthetic_measurements()
+        for cutoff in (1, 5, 12):
+            seen = observable_at(measurements, cutoff, WINDOW_S)
+            self.assertTrue((seen.cycle <= cutoff).all())
+            self.assertTrue((seen.loc[seen.cycle == cutoff, "time_s"] <= WINDOW_S).all())
+
+
+class LeakageOnEveryFeatureSet(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        load_plugins()
+        cls.measurements = synthetic_measurements()
+        cls.full = {name: features(cls.measurements, name) for name in FEATURE_SETS}
+
+    def assert_rows_equal(self, got: pd.DataFrame, expected: pd.DataFrame, message: str) -> None:
+        common = expected.index.intersection(got.index)
+        self.assertEqual(len(common), len(expected), f"{message}: rows missing")
+        np.testing.assert_allclose(got.loc[common].to_numpy(float), expected.loc[common].to_numpy(float),
+                                   equal_nan=True, err_msg=message)
+
+    def test_truncating_future_cycles_changes_nothing(self) -> None:
+        for name, full in self.full.items():
+            for cutoff in (1, 4, 9, 13):
+                with self.subTest(feature_set=name, cutoff=cutoff):
+                    truncated = features(self.measurements[self.measurements.cycle <= cutoff], name)
+                    expected = full[full.index.get_level_values("cycle") == cutoff]
+                    self.assert_rows_equal(truncated, expected, f"{name} at cycle {cutoff} depends on later cycles")
+
+    def test_corrupting_future_cycles_changes_nothing(self) -> None:
         cutoff = 6
-        corrupted = self.measurements.copy()
-        future = corrupted.cycle > cutoff
-        rng = np.random.default_rng(1)
-        for column in ["voltage_V", "current_A", "temperature_C"]:
-            corrupted.loc[future, column] = rng.normal(0, 100, future.sum())
-        features = build_features(corrupted, FEATURE_CONFIG)
-        past = self.full.cycle <= cutoff
-        np.testing.assert_allclose(features.loc[past, FEATURE_COLUMNS].to_numpy(float),
-                                   self.full.loc[past, FEATURE_COLUMNS].to_numpy(float))
+        corrupted = corrupt(self.measurements, self.measurements.cycle > cutoff)
+        for name, full in self.full.items():
+            with self.subTest(feature_set=name):
+                expected = full[full.index.get_level_values("cycle") <= cutoff]
+                self.assert_rows_equal(features(corrupted, name), expected, f"{name} reads cycles > {cutoff}")
 
-    def test_late_part_of_current_cycle_is_not_used(self) -> None:
+    def test_late_part_of_current_cycle_is_never_read(self) -> None:
+        # The discharge length encodes the capacity (= SoH target): rows must not see past the window.
         cutoff = 5
-        corrupted = self.measurements.copy()
-        late = (corrupted.cycle == cutoff) & (corrupted.time_s > FEATURE_CONFIG["early_window_s"])
-        corrupted.loc[late, ["voltage_V", "current_A", "temperature_C"]] = 999.0
-        features = build_features(corrupted, FEATURE_CONFIG)
-        np.testing.assert_allclose(row(features, "C0", cutoff), row(self.full, "C0", cutoff),
-                                   err_msg="row uses the current cycle beyond the early window")
+        late = (self.measurements.cycle == cutoff) & (self.measurements.time_s > WINDOW_S)
+        corrupted = corrupt(self.measurements, late)
+        shortened = self.measurements[~late]
+        for name, full in self.full.items():
+            with self.subTest(feature_set=name):
+                expected = full[full.index.get_level_values("cycle") == cutoff]
+                for variant, data in (("corrupted", corrupted), ("shortened", shortened)):
+                    got = features(data, name)
+                    self.assert_rows_equal(got[got.index.get_level_values("cycle") == cutoff], expected,
+                                           f"{name} reads the cutoff cycle beyond {WINDOW_S}s ({variant})")
 
-    def test_shortening_current_cycle_does_not_change_row(self) -> None:
-        # Capacity (target) is encoded in discharge length: a row must not see it.
-        cutoff = 4
-        shortened = self.measurements[~((self.measurements.cycle == cutoff) & (self.measurements.time_s > 1000))]
-        features = build_features(shortened, FEATURE_CONFIG)
-        np.testing.assert_allclose(row(features, "C1", cutoff), row(self.full, "C1", cutoff))
-
-
-NASA_FILE = Path("data/raw/nasa/B0005.mat")
-
-
-@unittest.skipUnless(NASA_FILE.exists(), "NASA data not available locally")
-class NoFutureLeakageOnNasa(unittest.TestCase):
-    def test_truncation_on_real_cell(self) -> None:
-        from src.load import load_nasa
-        measurements, _ = load_nasa({"data_dir": str(NASA_FILE.parent), "cells": ["B0005"],
-                                     "nominal_capacity_Ah": 2.0, "eol_soh": 0.7})
-        full = build_features(measurements, FEATURE_CONFIG)
-        for cutoff in (1, 50, 120):
-            truncated = build_features(measurements[measurements.cycle <= cutoff], FEATURE_CONFIG)
-            np.testing.assert_allclose(row(truncated, "B0005", cutoff), row(full, "B0005", cutoff))
+    def test_contract_numeric_deterministic_no_mutation(self) -> None:
+        for name, full in self.full.items():
+            with self.subTest(feature_set=name):
+                before = self.measurements.copy()
+                again = features(self.measurements, name)
+                pd.testing.assert_frame_equal(self.measurements, before, obj=f"{name} mutated its input")
+                pd.testing.assert_frame_equal(again, full, obj=f"{name} is not deterministic")
+                self.assertTrue(all(pd.api.types.is_numeric_dtype(t) for t in full.dtypes),
+                                f"{name} returns non-numeric columns")
 
 
 if __name__ == "__main__":

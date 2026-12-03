@@ -1,0 +1,5 @@
+model: median_life
+features: [base]
+target: [SoH, RUL]
+params: {}
+notes: "reference: median SoH curve / median EOL life of the training cells"

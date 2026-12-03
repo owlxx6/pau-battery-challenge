@@ -1,0 +1,6 @@
+model: ridge
+features: [base]
+target: [SoH, RUL]
+params:
+  alpha: 1.0
+notes: "reference: ridge on the base features"

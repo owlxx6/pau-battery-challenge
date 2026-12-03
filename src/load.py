@@ -1,4 +1,4 @@
-"""Dataset adapters.
+"""Dataset loading through the adapter registry (src/adapters/).
 
 Every adapter returns the same two tables, so the rest of the pipeline never
 sees dataset-specific structure:
@@ -8,23 +8,19 @@ measurements: one row per sample
     voltage_V, current_A (discharge < 0), temperature_C, + optional columns
 targets: one row per (cell_id, cycle)
     cell_id, cycle, SoH (fraction), RUL (cycles left until EOL; NaN if EOL never reached)
+    Unlabelled cells (e.g. a hidden test set) may be missing from targets.
 """
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
-from scipy.io import loadmat
+
+from src.adapters import get_adapter
 
 MEASUREMENT_COLUMNS = ["cell_id", "cycle", "time_s", "voltage_V", "current_A", "temperature_C"]
 TARGET_COLUMNS = ["cell_id", "cycle", "SoH", "RUL"]
 
 
 def load(config: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
-    adapters = {"nasa": load_nasa, "daher": load_daher}
-    dataset = config["dataset"]
-    if dataset not in adapters:
-        raise ValueError(f"unknown dataset {dataset!r}, expected one of {list(adapters)}")
-    measurements, targets = adapters[dataset](config)
+    measurements, targets = get_adapter(config["dataset"])(config)
     check_schema(measurements, targets)
     return measurements, targets
 
@@ -36,6 +32,20 @@ def check_schema(measurements: pd.DataFrame, targets: pd.DataFrame) -> None:
         raise ValueError(f"schema error: measurements missing {missing_m}, targets missing {missing_t}")
     if targets.duplicated(["cell_id", "cycle"]).any():
         raise ValueError("targets has duplicate (cell_id, cycle) rows")
+
+
+def drop_post_eol_rul(targets: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
+    """RUL is undefined after end of life: keep the EOL cycle (RUL = 0), blank RUL on later cycles.
+
+    SoH is kept on every cycle. EOL = first cycle with RUL <= 0, so this also works for adapters
+    that provide RUL directly. Returns the cleaned targets and the number of RUL rows dropped per cell.
+    """
+    targets = targets.copy()
+    eol_cycle = targets.loc[targets["RUL"] <= 0].groupby("cell_id")["cycle"].min()
+    after_eol = targets["cycle"] > targets["cell_id"].map(eol_cycle)  # censored cells: NaN -> False
+    dropped = targets.loc[after_eol & targets["RUL"].notna()].groupby("cell_id").size()
+    targets.loc[after_eol, "RUL"] = np.nan
+    return targets, {cell: int(dropped.get(cell, 0)) for cell in sorted(targets["cell_id"].unique())}
 
 
 def targets_from_capacity(capacity: pd.DataFrame, config: dict) -> pd.DataFrame:
@@ -62,55 +72,3 @@ def targets_from_capacity(capacity: pd.DataFrame, config: dict) -> pd.DataFrame:
     df = df.join(eol_cycle, on="cell_id")
     df["RUL"] = (df["eol_cycle"] - df["cycle"]).clip(lower=0)
     return df[TARGET_COLUMNS + ["capacity_Ah", "eol_cycle"]].reset_index(drop=True)
-
-
-# ---------------------------------------------------------------- NASA PCoE
-def load_nasa(config: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """NASA PCoE battery aging set (B0005/6/7/18): one .mat per cell.
-
-    Only discharge operations are kept; `cycle` = discharge index (1..N) per cell.
-    Capacity comes from the NASA-provided `Capacity` field of each discharge.
-    """
-    data_dir = Path(config["data_dir"])
-    min_samples = config.get("min_samples_per_cycle", 20)
-    measurement_parts, capacity_rows = [], []
-
-    for cell_id in config["cells"]:
-        mat = loadmat(data_dir / f"{cell_id}.mat", simplify_cells=True)
-        operations = mat[cell_id]["cycle"]
-        cycle = 0
-        for operation in operations:
-            if operation["type"] != "discharge":
-                continue
-            data = operation["data"]
-            time_s = np.asarray(data["Time"], dtype=float)
-            if time_s.size < min_samples:
-                continue
-            cycle += 1
-            measurement_parts.append(pd.DataFrame({
-                "cell_id": cell_id,
-                "cycle": cycle,
-                "time_s": time_s - time_s[0],
-                "voltage_V": np.asarray(data["Voltage_measured"], dtype=float),
-                "current_A": np.asarray(data["Current_measured"], dtype=float),
-                "temperature_C": np.asarray(data["Temperature_measured"], dtype=float),
-                "ambient_C": float(operation["ambient_temperature"]),
-            }))
-            capacity_rows.append((cell_id, cycle, float(data["Capacity"])))
-
-    measurements = pd.concat(measurement_parts, ignore_index=True)
-    capacity = pd.DataFrame(capacity_rows, columns=["cell_id", "cycle", "capacity_Ah"])
-    return measurements, targets_from_capacity(capacity, config)
-
-
-# ---------------------------------------------------------------- Daher (stub)
-def load_daher(config: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Official challenge data, available 18:00. To implement:
-
-    1. read raw files from config["data_dir"]
-    2. map columns to MEASUREMENT_COLUMNS (seconds, volts, amps with discharge < 0, Celsius),
-       keep any extra signal as an optional column
-    3. targets: if SoH/RUL are given, rename to TARGET_COLUMNS; if only capacity is given,
-       build [cell_id, cycle, capacity_Ah] and call targets_from_capacity(capacity, config)
-    """
-    raise NotImplementedError("Daher adapter: schema not known yet (dataset released at 18:00)")

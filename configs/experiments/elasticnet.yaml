@@ -1,0 +1,7 @@
+model: elasticnet
+features: [base]
+target: [SoH, RUL]
+params:
+  alpha: 0.01
+  l1_ratio: 0.5
+notes: "reference: elastic net on the base features"
