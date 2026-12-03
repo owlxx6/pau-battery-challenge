@@ -17,7 +17,7 @@ from sklearn.neighbors import KNeighborsRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from src.features import register_features
+from src.features import register_cycle_features
 from src.models import register_model
 
 
@@ -38,24 +38,34 @@ def build(cfg: dict):
     )
 
 
-# ---------------------------------------------------------------- a feature set: ONE decorated function
-@register_features("example_trend")
-def compute(measurements: pd.DataFrame, cutoff: int) -> pd.DataFrame:
-    """Slope of the voltage at 30 s over the last 10 cycles: a fading cell sags faster.
+# ---------------------------------------------------------------- a feature set: O(n) per-cycle API
+def trend(now: pd.DataFrame, past: pd.DataFrame) -> pd.DataFrame:
+    """History features, built with CAUSAL ops only (each row sees its own cycle and earlier ones).
 
-    `measurements` holds ONLY what is observable at `cutoff` (the framework cuts it for you):
-    every completed cycle < cutoff, plus the first seconds of the cutoff cycle, for the cells
-    that reach `cutoff`. Columns: cell_id (categorical: use observed=True in groupby), cycle,
-    time_s, voltage_V, current_A, temperature_C (+ optional ones from the adapter).
-    Return one row per cell (index = cell_id), one numeric column per feature,
-    names unique across feature sets.
+    now  = summarize() on the observable start of each cycle, index (cell_id, cycle), sorted.
+           Row c is observable at cutoff c, so earlier rows of `now` are legitimate history too.
+    past = summarize() on each FULL cycle, already shifted by one: row c holds cycle c-1.
+    Return a DataFrame on the same index as `now`, one numeric column per feature.
     """
-    cells = measurements.loc[measurements["cycle"] == cutoff, "cell_id"].unique()
-    recent = measurements[(measurements["cycle"] > cutoff - 10) & (measurements["time_s"] <= 30)]
-    v30 = recent.groupby(["cell_id", "cycle"], observed=True)["voltage_V"].last().reset_index()
+    slopes = []
+    for _, v30 in now["v30"].groupby(level="cell_id", sort=False):
+        cycle = pd.Series(v30.index.get_level_values("cycle").astype(float), index=v30.index)
+        window = dict(window=10, min_periods=3)  # trailing window: the last 10 cycles, current one included
+        slopes.append(v30.rolling(**window).cov(cycle) / cycle.rolling(**window).var())
+    return pd.DataFrame({"v30_slope_10cyc": pd.concat(slopes)}, index=now.index)
 
-    def slope(group: pd.DataFrame) -> float:
-        return float(np.polyfit(group["cycle"], group["voltage_V"], 1)[0]) if len(group) >= 3 else np.nan
 
-    trend = v30.groupby("cell_id", observed=True)[["cycle", "voltage_V"]].apply(slope)
-    return pd.DataFrame({"v30_slope_10cyc": trend}).reindex(cells)
+@register_cycle_features("example_trend", combine=trend)
+def summarize(cycle: pd.DataFrame) -> dict[str, float]:
+    """Stats of ONE cycle of ONE cell, from that cycle's rows only (sorted by time_s).
+
+    Columns: cell_id, cycle, time_s, voltage_V, current_A, temperature_C (+ optional adapter ones).
+    Here: the voltage 30 s into the discharge. Slope over the last 10 cycles: a fading cell sags faster.
+    """
+    early = cycle[cycle["time_s"] <= 30]
+    return {"v30": float(early["voltage_V"].iloc[-1]) if len(early) else np.nan}
+
+
+# Quick prototype alternative, O(n^2) in cycles (one call per cutoff on the observable data):
+#   @register_features("name")
+#   def compute(measurements: pd.DataFrame, cutoff: int) -> pd.DataFrame:  # one row per cell_id
