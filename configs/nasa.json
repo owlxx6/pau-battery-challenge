@@ -1,0 +1,35 @@
+{
+  "dataset": "nasa",
+  "data_dir": "data/raw/nasa",
+  "cells": ["B0005", "B0006", "B0007", "B0018"],
+  "nominal_capacity_Ah": 2.0,
+  "soh_reference": "nominal",
+  "eol_soh": 0.7,
+  "min_samples_per_cycle": 20,
+  "targets": ["SoH", "RUL"],
+  "features": {
+    "v_at_s": 60,
+    "drop_window_s": [10, 105],
+    "early_window_s": 105
+  },
+  "split": {"kind": "loco"},
+  "models": ["median_life", "ridge", "elasticnet", "lgbm"],
+  "model_params": {
+    "ridge": {"alpha": 1.0},
+    "elasticnet": {"alpha": 0.01, "l1_ratio": 0.5},
+    "lgbm": {
+      "n_estimators": 200,
+      "learning_rate": 0.05,
+      "num_leaves": 7,
+      "min_child_samples": 10,
+      "random_state": 0,
+      "monotone": {
+        "SoH": {"cycle": -1, "cum_Ah_prev": -1},
+        "RUL": {"cycle": -1, "cum_Ah_prev": -1}
+      }
+    }
+  },
+  "sweep_k": {"ks": [1, 2, 3], "repeats": 5, "seed": 0},
+  "tracker": {"kind": "codecarbon", "country_iso_code": "FRA", "tracking_mode": "process", "measure_power_secs": 1},
+  "results_dir": "results"
+}
