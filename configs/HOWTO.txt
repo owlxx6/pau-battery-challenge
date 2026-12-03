@@ -8,12 +8,21 @@ Commands run from the repo root. Windows: .venv\Scripts\python ...   macOS/Linux
    python -m unittest discover -s src -p "test_*.py"      -> all tests must pass
    Windows Smart App Control may block a new DLL on first import ("DLL load failed ... application
    control policy"): run the command again, it passes once the DLL is checked.
-   Git: only src/ app/ configs/ requirements.txt are tracked. Keep data/, results/, models/, notes
-   and *.md local (add patterns to .git/info/exclude, never a committed .gitignore).
+   Git: only src/ app/ configs/ requirements.txt are tracked. Everything else stays local through
+   .git/info/exclude (never a committed .gitignore). That file is NOT cloned: every teammate adds the
+   lines once, right after cloning, otherwise the first run creates results/, the tree is "dirty"
+   and src.run refuses the next run. Pick the command for your shell:
+     PowerShell:
+       Add-Content .git/info/exclude ".venv/", "__pycache__/", "*.pyc", "data/", "results/", "models/", "logs/", "figures/", "notebooks/", "*.ipynb", ".ipynb_checkpoints/", "*.md", "README*", "notes*", "NOTES*", "*.log", "emissions*.csv", ".codecarbon.config", ".streamlit/"
+     bash / zsh:
+       printf '%s\n' '.venv/' '__pycache__/' '*.pyc' 'data/' 'results/' 'models/' 'logs/' 'figures/' 'notebooks/' '*.ipynb' '.ipynb_checkpoints/' '*.md' 'README*' 'notes*' 'NOTES*' '*.log' 'emissions*.csv' '.codecarbon.config' '.streamlit/' >> .git/info/exclude
+   Check: after any run, git status --porcelain prints nothing.
 
 2. DATA CONFIG (once per dataset)
    Copy configs/_data_template.json to configs/<dataset>.json and replace every "FILL ME"
    (the _comments block explains each key). Raw files go in data/raw/<dataset>/ (git-excluded).
+   One person commits the filled configs/<dataset>.json and the adapter; the others pull them
+   (an uncommitted config also makes the tree dirty).
    The adapter src/adapters/<dataset>.py turns raw files into the two common tables
    (schema at the top of src/load.py): measurements [cell_id, cycle, time_s, voltage_V,
    current_A (discharge < 0), temperature_C] and targets [cell_id, cycle, SoH, RUL].
