@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.forecast import fitting, protocol
+from src.forecast import fitting, ood, protocol
 from src.forecast.validation import split_cells
 
 CODE = Path(__file__).resolve().parent
@@ -43,6 +43,8 @@ def assemble(out: Path, kit: Path, models: list[str]) -> dict[str, Path]:
             shutil.copy(CODE / "common.py", folder / "common.py")
             for helper in HELPERS.get(name, []):
                 shutil.copy(CODE / "candidates" / helper, folder / helper)
+            if name == "hybrid":
+                shutil.copy(CODE / "ood.py", folder / "ood.py")
             (folder / "requirements.txt").write_text("numpy\n", encoding="utf-8")
         folders[name] = folder
     return folders
@@ -64,9 +66,10 @@ def train_split(split: str, train_cells: dict[str, pd.DataFrame], models: list[s
             weights["per_cell_rate"] = fitting.tune_per_cell_rate(train_cells, entries, power["prior"]["bandwidth"], log)
         if "residual_ml" in models or "hybrid" in models:
             residual = fitting.fit_residual(train_cells, power, names, log=log)
-            for name in ("residual_ml", "hybrid"):
-                if name in models:
-                    weights[name] = residual
+            if "residual_ml" in models:
+                weights["residual_ml"] = residual
+            if "hybrid" in models:
+                weights["hybrid"] = {**residual, "ood": ood.fit(train_cells)}
     return weights
 
 
