@@ -6,13 +6,14 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 
-from src.forecast import build, fitting, protocol
+from src.forecast import build, fitting, ood, protocol
 from src.forecast.common import CellCache, PriorTable, ensemble_predict, make_monotone
-from src.forecast.candidates import anchor_only, per_cell_rate, power_law, residual_ml
+from src.forecast.candidates import anchor_only, hybrid, per_cell_rate, power_law, residual_ml
 from src.forecast.schema import FEATURES
 from src.forecast.validation import split_cells
 
@@ -159,6 +160,140 @@ class ModelContractTest(unittest.TestCase):
         residual_ml.predict(clone, frame[FEATURES].iloc[:90], np.array([100.0]))
         self.assertEqual(model.cache.n_rows, 60)  # the worker deep-copies the loaded model for every cell
         self.assertEqual(clone.cache.n_rows, 90)
+
+    def test_hybrid_waits_for_33_rows_and_freezes_the_route_for_each_cell(self) -> None:
+        class Detector:
+            def __init__(self) -> None:
+                self.history_sizes = []
+
+            def is_out_of_domain(self, history_df) -> bool:
+                self.history_sizes.append(len(history_df))
+                return np.bool_(len(history_df) == 33)
+
+        weights = self.weights["residual_ml"]
+        history = self.cells["cell_03"][FEATURES]
+        targets = np.array([100.0, 200.0])
+        pristine = hybrid.Model(weights, Detector())
+        routed = copy.deepcopy(pristine)
+        residual = residual_ml.Model(weights)
+        for size in (1, 32):
+            prefix = history.iloc[:size]
+            np.testing.assert_array_equal(hybrid.predict(routed, prefix, targets), residual_ml.predict(residual, prefix, targets))
+        self.assertEqual(routed.detector.history_sizes, [])
+        self.assertIsNone(routed.out_of_domain)
+
+        for size in (33, 41):
+            prefix = history.iloc[:size]
+            base = power_law.Model(weights["power_law"])
+            np.testing.assert_array_equal(hybrid.predict(routed, prefix, targets), power_law.predict(base, prefix, targets))
+        self.assertEqual(routed.detector.history_sizes, [33])
+        self.assertEqual(pristine.detector.history_sizes, [])
+
+        in_domain = copy.deepcopy(pristine)
+        for size in (41, 49):
+            prefix = history.iloc[:size]
+            expected = residual_ml.predict(residual_ml.Model(weights), prefix, targets)
+            np.testing.assert_array_equal(hybrid.predict(in_domain, prefix, targets), expected)
+        self.assertIs(in_domain.out_of_domain, False)
+        self.assertEqual(in_domain.detector.history_sizes, [41])
+
+    def test_hybrid_load_model_without_detector_weights_defaults_to_power_law(self) -> None:
+        weights = self.weights["residual_ml"]
+        with patch.object(hybrid, "load_json", return_value=weights):
+            model = hybrid.load_model()
+        history = self.cells["cell_03"][FEATURES]
+        targets = np.array([200.0, 100.0])
+        base = power_law.Model(weights["power_law"])
+        for size in (1, 33):
+            prefix = history.iloc[:size]
+            np.testing.assert_array_equal(hybrid.predict(model, prefix, targets), power_law.predict(base, prefix, targets))
+        self.assertIs(model.out_of_domain, True)
+        self.assertIsNone(model.detector_error)
+
+    def test_hybrid_falls_back_to_power_law_on_detector_failure(self) -> None:
+        class InvalidDetector:
+            def __init__(self, verdict) -> None:
+                self.verdict = verdict
+                self.calls = 0
+
+            def is_out_of_domain(self, history_df):
+                self.calls += 1
+                if isinstance(self.verdict, Exception):
+                    del history_df["EFC"]
+                    raise self.verdict
+                return self.verdict
+
+        weights = self.weights["residual_ml"]
+        history = self.cells["cell_03"][FEATURES]
+        targets = np.array([100.0, 200.0])
+        for verdict, error in ((RuntimeError("detector failed"), "RuntimeError: detector failed"),
+                               (np.nan, "TypeError: expected a boolean detector decision, got nan"),
+                               (0, "TypeError: expected a boolean detector decision, got 0")):
+            with self.subTest(verdict=verdict):
+                detector = InvalidDetector(verdict)
+                model = hybrid.Model(weights, detector)
+                base = power_law.Model(weights["power_law"])
+                for size in (33, 41):
+                    prefix = history.iloc[:size]
+                    expected = power_law.predict(base, prefix, targets)
+                    np.testing.assert_array_equal(hybrid.predict(model, prefix, targets), expected)
+                    self.assertEqual(model.detector_error, error)
+                self.assertEqual(detector.calls, 1)
+                self.assertIs(model.out_of_domain, True)
+
+    def test_hybrid_caps_targets_before_the_last_checkup_in_request_order(self) -> None:
+        class FixedDetector:
+            def __init__(self, out_of_domain: bool) -> None:
+                self.out_of_domain = out_of_domain
+
+            def is_out_of_domain(self, history_df) -> bool:
+                return self.out_of_domain
+
+        history = self.cells["cell_03"][FEATURES].iloc[:100].copy()
+        history["EFC"] = np.arange(1.0, 101.0)
+        checkup = ["EFC_last_cu", "soh_last_cu"]
+        history[checkup] = np.nan
+        history.loc[97:98, checkup] = [98.0, 86.12]
+        history.loc[99, checkup] = [104.0, 85.0]
+        history["has_cu"] = history["EFC_last_cu"].notna()
+        targets = np.array([110.0, 101.0, 104.0])
+        weights = self.weights["residual_ml"]
+
+        for out_of_domain in (False, True):
+            with self.subTest(out_of_domain=out_of_domain):
+                detector = FixedDetector(out_of_domain)
+                out = hybrid.predict(hybrid.Model(weights, detector), history, targets)
+                self.assertEqual(out.shape, targets.shape)
+                self.assertTrue(np.all((0.0 <= out) & (out <= 85.0)), out)
+                # The first requested EFC is the largest, so its score goes first
+                # even though its SoH is strictly below that of the other targets.
+                self.assertLess(out[0], out[2])
+                self.assertLessEqual(out[2], out[1])
+                if out_of_domain:
+                    np.testing.assert_array_equal(out[1:], [85.0, 85.0])
+
+    def test_hybrid_with_real_detector_and_one_row_without_anchor(self) -> None:
+        weights = {**self.weights["residual_ml"], "ood": ood.fit(self.cells)}
+        with patch.object(hybrid, "load_json", return_value=weights):
+            model = hybrid.load_model()
+        history = self.cells["cell_03"][FEATURES].iloc[:33].copy()
+        history[["EFC_last_cu", "soh_last_cu"]] = np.nan
+        history["has_cu"] = False
+        targets = np.array([1000.0, 100.0, 200.0])
+
+        self.assertIsInstance(model.detector, hybrid.OODAdapter)
+        for size in (1, 33):
+            prefix = history.iloc[:size]
+            out = hybrid.predict(model, prefix, targets)
+            self.assertTrue(np.all((0.0 <= out) & (out <= 100.0)), out)
+            self.assertLessEqual(out[0], out[2])
+            self.assertLessEqual(out[2], out[1])
+            self.assertEqual(model.residual.cache.anchor(), (0.0, 100.0))
+            self.assertIsNone(model.detector_error)
+            if size == 1:
+                self.assertIsNone(model.out_of_domain)
+            else:
+                self.assertIs(model.out_of_domain, model.detector.is_out_of_domain(prefix))
 
 
 class TransportNoiseTest(unittest.TestCase):

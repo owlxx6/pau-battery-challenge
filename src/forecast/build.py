@@ -4,7 +4,7 @@
 
 For every submission and every split (v1, v2, final) the weights are fitted on that split's TRAINING cells only and written as
 weights_<split>.json; weights.json is the 'final' fit (all cells). src.forecast.score picks weights_v1 / weights_v2 itself when it
-scores a folder, so a validation number never comes from weights that saw its cells. Copy a folder as is to submit it.
+scores a folder, so a validation number never comes from weights that saw its cells.
 mean_rate is the organizers' own submission.py (copied unmodified from --kit), refitted per split with their formula.
 """
 import argparse
@@ -15,12 +15,15 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.forecast import fitting, protocol
+from src.forecast import fitting, ood, protocol
 from src.forecast.validation import split_cells
 
 CODE = Path(__file__).resolve().parent
 MODELS = ["mean_rate", "anchor_only", "per_cell_rate", "power_law", "residual_ml"]
-HELPERS = {"residual_ml": ["power_law.py"]}  # modules a submission imports besides common.py
+HELPERS = {
+    "residual_ml": ["power_law.py"],
+    "hybrid": ["power_law.py", "residual_ml.py"],
+}
 
 
 def write_json(path: Path, data: dict) -> None:
@@ -40,6 +43,8 @@ def assemble(out: Path, kit: Path, models: list[str]) -> dict[str, Path]:
             shutil.copy(CODE / "common.py", folder / "common.py")
             for helper in HELPERS.get(name, []):
                 shutil.copy(CODE / "candidates" / helper, folder / helper)
+            if name == "hybrid":
+                shutil.copy(CODE / "ood.py", folder / "ood.py")
             (folder / "requirements.txt").write_text("numpy\n", encoding="utf-8")
         folders[name] = folder
     return folders
@@ -50,7 +55,7 @@ def train_split(split: str, train_cells: dict[str, pd.DataFrame], models: list[s
     weights: dict[str, dict] = {}
     if "mean_rate" in models:
         weights["mean_rate"] = {"rate_points_per_efc": fitting.fit_mean_rate(train_cells)}
-    if any(m in models for m in ("per_cell_rate", "power_law", "residual_ml")):
+    if any(m in models for m in ("per_cell_rate", "power_law", "residual_ml", "hybrid")):
         entries = fitting.prior_entries(train_cells)
         log(f"  prior table: {len(entries)} of {len(train_cells)} training cells (>= {fitting.MIN_CHECKUPS_PRIOR} check-ups)")
         power = fitting.tune_power_law(train_cells, entries, log)
@@ -59,8 +64,12 @@ def train_split(split: str, train_cells: dict[str, pd.DataFrame], models: list[s
             weights["power_law"] = power
         if "per_cell_rate" in models:
             weights["per_cell_rate"] = fitting.tune_per_cell_rate(train_cells, entries, power["prior"]["bandwidth"], log)
-        if "residual_ml" in models:
-            weights["residual_ml"] = fitting.fit_residual(train_cells, power, names, log=log)
+        if "residual_ml" in models or "hybrid" in models:
+            residual = fitting.fit_residual(train_cells, power, names, log=log)
+            if "residual_ml" in models:
+                weights["residual_ml"] = residual
+            if "hybrid" in models:
+                weights["hybrid"] = {**residual, "ood": ood.fit(train_cells)}
     return weights
 
 
@@ -69,7 +78,7 @@ def main() -> None:
     parser.add_argument("--data", type=Path, required=True, help="train.parquet")
     parser.add_argument("--kit", type=Path, required=True, help="folder with submissions/mean_rate/ of the organizers' kit (copied, never modified)")
     parser.add_argument("--out", type=Path, default=Path("results/forecast/submissions"))
-    parser.add_argument("--models", nargs="+", default=MODELS, choices=MODELS)
+    parser.add_argument("--models", nargs="+", default=MODELS, choices=[*MODELS, "hybrid"])
     parser.add_argument("--splits", nargs="+", default=["v1", "v2", "final"], choices=["v1", "v2", "final"])
     args = parser.parse_args()
 
