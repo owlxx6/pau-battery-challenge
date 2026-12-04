@@ -33,9 +33,10 @@ def load_model() -> Model:
 def posterior(model: Model, cache: CellCache) -> tuple[float, float]:
     """(log b, c) of the cell: Gaussian posterior mean given its check-ups and the stress-conditioned prior."""
     descriptor = cache.descriptor()
-    mean, cov = model.prior.theta_prior(descriptor)
+    w = model.prior.weights(descriptor)  # once for both priors
+    mean, cov = model.prior.theta_prior(descriptor, w)
     precision = np.linalg.inv(cov * model.strength)
-    noise = model.noise_scale * max(model.prior.noise_prior(descriptor), 1e-4)
+    noise = model.noise_scale * max(model.prior.noise_prior(descriptor, w), 1e-4)
     e, s = cache.checkups()
     A, b = precision.copy(), precision @ mean
     if len(e):
@@ -48,7 +49,11 @@ def posterior(model: Model, cache: CellCache) -> tuple[float, float]:
 
 
 def curve(model: Model, cache: CellCache, target_efc) -> np.ndarray:
-    log_b, c = posterior(model, cache)
+    return curve_from_posterior(cache, target_efc, *posterior(model, cache))
+
+
+def curve_from_posterior(cache: CellCache, target_efc, log_b: float, c: float) -> np.ndarray:
+    """The forecast curve for (log b, c) already computed by posterior(): callers that need both compute the posterior once."""
     scale = np.exp(log_b)
     return curve_from_decay(cache, target_efc, lambda z: scale * np.maximum(z, 1.0) ** c)
 
