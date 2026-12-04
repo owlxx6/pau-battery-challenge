@@ -5,7 +5,7 @@ Commands run from the repo root. Windows: .venv\Scripts\python ...   macOS/Linux
 1. SETUP (once)
    python -m venv .venv                      (Python >= 3.11)
    .venv\Scripts\python -m pip install -r requirements.txt
-   python -m unittest discover -s src -p "test_*.py"      -> all tests must pass
+   python -m unittest discover -s src -p "test_*.py"      -> all tests must pass (pytest src also works)
    Windows Smart App Control may block a new DLL on first import ("DLL load failed ... application
    control policy"): run the command again, it passes once the DLL is checked.
    Git: only src/ app/ configs/ requirements.txt are tracked. Everything else stays local through
@@ -47,6 +47,13 @@ Commands run from the repo root. Windows: .venv\Scripts\python ...   macOS/Linux
      --experiment also takes several files or a folder (configs/experiments runs every *.yaml except _*)
    Data efficiency (k training cells):
      python -m src.run sweep-k --config configs/<dataset>.json --experiment configs/experiments/ridge.yaml
+   Data-efficiency curve (share of training cells, mean +/- std over seeds), rows in results/log.csv,
+   figure + finding in results/curves/:
+     python -m src.curve --config configs/<dataset>.json --experiment configs/experiments/ridge.yaml configs/experiments/lgbm.yaml --fractions 0.1,0.25,0.5,0.75,1.0 --repeats 5
+   Standalone cascade (ridge + conformal intervals, lightgbm when uncertain or out of domain),
+   evaluation in results/cascade/<run_id>/, or a frozen cascade + complete submission with --test-cells:
+     python -m src.cascade --config configs/<dataset>.json
+     python -m src.cascade --config configs/<dataset>.json --test-cells C1,C2
    Exploratory analysis (figures, findings, feature selection, nested CV), writes results/eda/<dataset>/:
      python -m src.eda --config configs/<dataset>.json --out results/eda/<dataset>/
      then try its selection: --experiment results/eda/<dataset>/eda_selected.yaml
