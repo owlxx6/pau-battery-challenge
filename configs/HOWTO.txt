@@ -66,7 +66,10 @@ Commands run from the repo root. Windows: .venv\Scripts\python ...   macOS/Linux
      python -m src.forecast.validation --fixed smoke --data data/raw/daher/train.parquet --schema data/raw/daher/kit/schema.json
      python -m src.forecast.score submissions_final/power_law --splits smoke
    Fixed cell lists live in configs/validation_cells/. Smoke reports execution and timing only. Use v1 and v2 for model choice.
-   Once the lockbox list is frozen, build --splits lockbox fits on v1 training cells minus the lockbox and writes weights_lockbox.json.
+   Lockbox reserves 15 cells from b346, the only domain with cells outside both existing validation splits.
+     python -m src.forecast.validation --fixed lockbox --data data/raw/daher/train.parquet --schema data/raw/daher/kit/schema.json
+     python -m src.forecast.build --data data/raw/daher/train.parquet --kit data/raw/daher/kit --splits lockbox --models mean_rate per_cell_rate power_law residual_ml hybrid --out results/forecast/lockbox_submissions
+   This fits on the 90 remaining v1 training cells and writes weights_lockbox.json for each trainable candidate.
    The scorer requires --final and weights_lockbox.json for lockbox evaluation. Final invocations and scorer attempts append to
    results/forecast/final-runs.jsonl. Default lockbox scores go into results/forecast/lockbox/.
      python -m src.forecast.package --candidate power_law --out submissions_final/power_law      (the folder to hand in: submission.py with all the code, weights.json fitted on all cells, requirements.txt; also --candidate hybrid)
