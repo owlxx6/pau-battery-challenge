@@ -1,0 +1,5 @@
+candidate,stage,wall_s,cpu_s,cpu_util_pct_of_one_core,codecarbon_Wh,codecarbon_gCO2,tdp_estimate_Wh,machine
+power_law,power_law/train,96.30364619998727,93.296875,96.87782205697248,1.2290312033111057,0.05093105306521222,0.09718424479166667,"Intel64 Family 6 Model 154 Stepping 3, GenuineIntel, 12 logical CPUs, nt"
+power_law,power_law/predict,12.077166766665565,11.786458333333334,97.5929086767716,0.14621826405616384,0.00605928486248743,0.01227756076388889,"Intel64 Family 6 Model 154 Stepping 3, GenuineIntel, 12 logical CPUs, nt"
+hybrid,hybrid/train,298.49531139998,545.21875,182.65571658156256,3.907585571979467,0.16193034610282908,0.5679361979166667,"Intel64 Family 6 Model 154 Stepping 3, GenuineIntel, 12 logical CPUs, nt"
+hybrid,hybrid/predict,107.82910263334634,105.94270833333333,98.25057034330763,1.2615166442064807,0.05227724973591654,0.11035698784722221,"Intel64 Family 6 Model 154 Stepping 3, GenuineIntel, 12 logical CPUs, nt"

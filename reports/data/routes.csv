@@ -1,0 +1,9 @@
+split,domain,final_route,cells
+v1,b346,residual_ml,23
+v1,d18b,residual_ml,1
+v1,e304,power_law,1
+v1,e304,residual_ml,1
+v2,d18b,power_law,4
+v2,d18b,residual_ml,2
+v2,e304,power_law,8
+v2,e304,residual_ml,2
