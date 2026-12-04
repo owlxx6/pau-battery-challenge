@@ -55,4 +55,5 @@ def curve(model: Model, cache: CellCache, target_efc) -> np.ndarray:
 
 def predict(model: Model, history_df, target_efc) -> np.ndarray:
     cache = model.cache.update(history_df)
-    return make_monotone(target_efc, curve(model, cache, target_efc))
+    prediction = make_monotone(target_efc, curve(model, cache, target_efc))
+    return np.minimum(prediction, np.clip(cache.anchor()[1], 0.0, 100.0))
