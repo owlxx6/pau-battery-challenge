@@ -8,6 +8,7 @@ models are fitted on the largest domain only. Nothing here is committed (data/ i
 import argparse
 import json
 import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +16,7 @@ import pandas as pd
 
 SEED = 0
 V1_FRACTION = 0.2
+FIXED_SETS = Path(__file__).resolve().parents[2] / "configs" / "validation_cells"
 
 
 def split_cells(train: pd.DataFrame, seed: int = SEED) -> dict[str, dict[str, list[str]]]:
@@ -47,13 +49,60 @@ def write_validation(train_path: Path, schema_path: Path, out: Path) -> dict[str
     return splits
 
 
+def fixed_cell_ids(train: pd.DataFrame, name: str) -> set[str]:
+    manifest_path = FIXED_SETS / f"{name}.json"
+    if not manifest_path.is_file():
+        raise ValueError(f"{name}: committed cell list is missing ({manifest_path})")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assigned = [(cell, domain) for domain, cells in manifest["domains"].items() for cell in cells]
+    actual = train[["cell_id", "domain_id"]].drop_duplicates().set_index("cell_id")["domain_id"]
+    selected = {cell for cell, _ in assigned}
+    if not assigned or len(selected) != len(assigned) or not actual.index.is_unique or any(
+        actual.get(cell) != domain for cell, domain in assigned
+    ):
+        raise ValueError(f"{name}: cell list contains missing, duplicate or incorrectly assigned cells")
+    return selected
+
+
+def lockbox_split(train: pd.DataFrame, splits: dict[str, dict[str, list[str]]]) -> dict[str, list[str]]:
+    selected = fixed_cell_ids(train, "lockbox")
+    v1 = splits["v1"]
+    if not selected <= set(v1["train"]):
+        raise ValueError("lockbox cells must be disjoint from v1 validation cells")
+    if not selected.isdisjoint(splits["v2"]["valid"]):
+        raise ValueError("lockbox cells must be disjoint from v2 validation cells")
+    if not selected.isdisjoint(fixed_cell_ids(train, "smoke")):
+        raise ValueError("lockbox cells must be disjoint from smoke cells")
+    return {"train": [cell for cell in v1["train"] if cell not in selected], "valid": sorted(selected)}
+
+
+def write_fixed_validation(train_path: Path, schema_path: Path, out: Path, name: str) -> None:
+    train = pd.read_parquet(train_path)
+    selected = lockbox_split(train, split_cells(train))["valid"] if name == "lockbox" else fixed_cell_ids(train, name)
+    folder = out / name
+    if folder.exists():
+        raise FileExistsError(f"{folder} already exists")
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f".{name}_", dir=out) as stage:
+        staged = Path(stage) / name
+        staged.mkdir()
+        shutil.copyfile(schema_path, staged / "schema.json")
+        train[train["cell_id"].isin(selected)].to_parquet(staged / "test.parquet", index=False)
+        staged.rename(folder)
+    print(f"{name}: {len(selected)} cells -> {folder}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--data", type=Path, required=True, help="train.parquet")
     parser.add_argument("--schema", type=Path, required=True, help="the organizers' schema.json")
     parser.add_argument("--out", type=Path, default=Path("data/valid"))
+    parser.add_argument("--fixed", choices=["smoke", "lockbox"], help="materialize a committed fixed cell set")
     args = parser.parse_args()
-    write_validation(args.data, args.schema, args.out)
+    if args.fixed:
+        write_fixed_validation(args.data, args.schema, args.out, args.fixed)
+    else:
+        write_validation(args.data, args.schema, args.out)
 
 
 if __name__ == "__main__":
