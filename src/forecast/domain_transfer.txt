@@ -1,0 +1,43 @@
+DOMAIN TRANSFER: what we know, what we do about it (2026-12-04)
+
+1. What we were told
+   The hidden test has about 15-20 % of its cells from domains that are absent from train.parquet, and those cells are scored
+   separately, to measure out-of-domain generalisation. This comes from the task brief; the kit itself cannot confirm it
+   (it only contains train.parquet, whose domains are b346 with 115 cells, e304 with 10 and d18b with 6).
+   So there are two scores to win: an in-domain one and an out-of-domain one.
+
+2. What our two local validation sets say (the organizers' scorer, MAE macro in points)
+   v1 = 26 cells held out from the three known domains (in-domain).
+   v2 = every cell of e304 and d18b held out, models fitted on b346 only (a stand-in for unseen domains).
+
+                    v1 in-domain   v2 out-of-domain   predict time v1 / v2
+     mean_rate          30.33          25.76              3.7 s /  1.9 s
+     per_cell_rate       7.70           7.34              4.4 s /  2.3 s
+     power_law           5.12           4.29              5.3 s /  2.7 s
+     residual_ml         3.49           5.15             39.9 s / 19.9 s
+
+   By domain (power_law / residual_ml):
+     v1  b346 4.52 / 2.77    d18b 4.30 / 4.12    e304 12.40 / 11.41 (only 2 held-out cells)
+     v2                      d18b 3.97 / 4.43    e304  4.47 /  5.59
+
+3. Reading
+   - residual_ml wins in-domain, mostly on b346 (4.52 to 2.77), where it has 100+ cells to learn from.
+   - residual_ml loses out-of-domain (+0.87 points on v2, worse on both domains) and is about 8 times slower.
+   - power_law degrades the least from one situation to the other: it anchors on the cell's own check-ups and only borrows a
+     prior, so it does not depend on the domain being known.
+   - Caution: v2 fits on one domain only and tests on two small ones; the final models fit on three domains and the real unseen
+     domains may look like neither d18b nor e304. The e304 error is also far larger in v1 (2 cells) than in v2 (10 cells):
+     with so few cells per domain, which cells are drawn moves the number a lot.
+
+4. Target: a hybrid, with power_law as the safety net
+   residual_ml for cells that look like a training domain, power_law for cells that do not. power_law stays the fallback
+   everywhere the gate is unsure, and the submission to hand in until the hybrid is validated.
+   Illustration only, assuming v1 and v2 are representative of the in-domain and out-of-domain parts, a perfect gate and 17.5 % of
+   cells out of domain: hybrid 3.6, residual_ml alone 3.8, power_law alone 5.0. Scored separately, the hybrid would give about
+   3.5 in-domain and 4.3 out-of-domain, which is the point of it.
+   Not built yet. Design notes for the gate:
+   - A distance from the cell's stress descriptor (the 8 values the prior already uses, taken from the first 200 rows) to the
+     training cells, for example the effective number of neighbours of the kernel weights. Far from everything: power_law.
+   - With few rows the descriptor is not reliable yet: early origins should go to power_law as well.
+   - Choose the threshold with the official scorer: cells of v1 should route to residual_ml, cells of v2 to power_law. Report both
+     scores and the share of cells routed each way, and keep the time under that of residual_ml alone.

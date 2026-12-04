@@ -32,9 +32,10 @@ def short(domain: str) -> str:
     return domain.removeprefix("domain_")[:4]
 
 
-def run_official(evaluator: Path, valid_dir: Path, submission: Path, report: Path) -> dict:
+def run_official(evaluator: Path, valid_dir: Path, submission: Path, report: Path, worker_python: str | None = None) -> dict:
+    """The scorer's main process runs here; the worker (the submission) runs under worker_python, this interpreter by default."""
     command = [sys.executable, "-I", "-B", str(evaluator), "--data-dir", str(valid_dir), "--report", str(report), "--",
-               sys.executable, "-I", "-B", str(evaluator), "--worker", str(submission)]
+               str(worker_python or sys.executable), "-I", "-B", str(evaluator), "--worker", str(submission)]
     # -I makes the worker ignore PYTHONIOENCODING, so its (French) console output is not UTF-8: decode leniently, it is only a log
     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", env=os.environ)
     if result.returncode:
