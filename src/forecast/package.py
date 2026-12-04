@@ -1,39 +1,47 @@
-"""Package a candidate as a self-contained submission folder: the folder to hand in.
+"""Package a candidate as a self-contained submission folder: the folder to hand in, exactly three files.
 
     python -m src.forecast.package --candidate power_law --out submissions_final/power_law
         [--data data/raw/daher/train.parquet] [--kit data/raw/daher/kit] [--weights weights.json]
 
-Each folder contains submission.py with its inference helpers inlined, requirements.txt, and one weights file.
-Hybrid uses weights.pkl. The other candidates use weights.json. Weights are fitted on all cells of --data by default.
-Nothing is overwritten: an existing non-empty --out stops the command.
+submission.py holds ALL the code (load_model / predict as in the organizers' kit): the helper modules it uses are inlined in it
+(see bundle), nothing is imported from src/. weights.json is the single weights file, fitted on ALL the cells of --data (candidates
+without weights, anchor_only, have two files). requirements.txt lists the inference dependencies as lower bounds of the versions
+installed here (never ==). Every path is relative to the folder. Nothing is overwritten: an existing non-empty --out stops the command.
 """
 import argparse
 import ast
 import json
 import math
-import pickle
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 from importlib import metadata
 from pathlib import Path
 
 import pandas as pd
 
 from src.forecast import build, protocol
-from src.forecast.candidates.hybrid import MIN_DETECTOR_ROWS
 from src.forecast.schema import FEATURES
 
 CANDIDATES = [*build.MODELS, "hybrid"]
-OOD_INFERENCE = {"CUMULATIVE", "FEATURE_NAMES", "prefix_descriptors", "describe", "_transform", "_distances", "OODDetector"}
-HELPER_NAMES = {
-    "power_law": {"Model": "PowerLawModel", "predict": "predict_power_law"},
-    "residual_ml": {"Model": "ResidualModel", "predict": "predict_residual", "FEATURE_NAMES": "RESIDUAL_FEATURE_NAMES"},
-}
-PICKLE_LOADER = '''
-def load_model() -> Model:
-    with (Path(__file__).resolve().parent / "weights.pkl").open("rb") as stream:
-        return model_from_weights(pickle.load(stream))
+INFERENCE_DEPENDENCIES = ["numpy"]  # the packaged code imports numpy and the standard library only
+SUBMISSION_FILES = {"submission.py", "requirements.txt", "weights.json"}
+LOCAL_DIRECTORIES = (build.CODE / "candidates", build.CODE)  # where the modules a candidate imports live
+# Parts of a helper module that the submission never calls (fitting, diagnostics, command line, which also need pandas and src):
+# left out of the single file. Everything that stays is copied unchanged.
+NOT_FOR_INFERENCE = {"ood": {"fit", "evaluate", "main", "_weighted_quantile"}}
+# every candidate starts with "try: from common import ... / except ImportError: from src.forecast... import ..." (repo vs folder)
+FALLBACK = re.compile(r"^try:\n((?:    .*\n)+?)except ImportError:[^\n]*\n(?:    .*\n)+", re.MULTILINE)
+
+PRELUDE = '''import types
+
+
+def _namespace(values):
+    """The names a helper module defines, as attributes (the helper is inlined as a function, see src/forecast/package.py)."""
+    return types.SimpleNamespace(**{key: value for key, value in values.items() if not key.startswith("__")})
 '''
 
 SMOKE = """
@@ -57,72 +65,13 @@ print(json.dumps(np.asarray(module.predict(model, history, np.array([60.0, 500.0
 """
 
 
-class InlineNames(ast.NodeTransformer):
-    def __init__(self, names: dict[str, str]) -> None:
-        self.names = names
-
-    def visit_Name(self, node: ast.Name) -> ast.Name:
-        node.id = self.names.get(node.id, node.id)
-        return node
-
-    def visit_Attribute(self, node: ast.Attribute):
-        if isinstance(node.value, ast.Name) and node.value.id in HELPER_NAMES:
-            name = HELPER_NAMES[node.value.id].get(node.attr, node.attr)
-            return ast.copy_location(ast.Name(id=name, ctx=node.ctx), node)
-        return self.generic_visit(node)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
-        node.name = self.names.get(node.name, node.name)
-        return self.generic_visit(node)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> ast.ClassDef:
-        node.name = self.names.get(node.name, node.name)
-        return self.generic_visit(node)
+def vendor(source: str) -> str:
+    """Keep the folder-local imports only: drop the `except ImportError` fallback to src.forecast and unindent the try body."""
+    return FALLBACK.sub(lambda match: textwrap.dedent(match.group(1)), source)
 
 
-def inline_source(candidate: str) -> str:
-    """Flatten only the repository inference modules, keeping the public worker entry points."""
-    code = build.CODE
-    helpers = [code / "candidates" / name for name in build.HELPERS.get(candidate, [])]
-    sources = [code / "common.py", *helpers]
-    if candidate == "hybrid":
-        sources.append(code / "ood.py")
-    sources.append(code / "candidates" / f"{candidate}.py")
-    imports: dict[str, None] = {}
-    bodies = []
-    for path in sources:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        names = HELPER_NAMES.get(path.stem, {}) if path in helpers else {}
-        body = []
-        for node in tree.body:
-            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-                continue  # module docstring
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                if path.stem != "ood" or ast.unparse(node) == "import numpy as np":
-                    imports[ast.unparse(node)] = None
-                continue
-            if isinstance(node, ast.Try) and all(isinstance(item, (ast.Import, ast.ImportFrom)) for item in node.body):
-                continue  # dual repo/local imports are provided by the inlined code
-            if isinstance(node, ast.FunctionDef) and node.name == "load_model" and (path in helpers or candidate == "hybrid"):
-                continue
-            if path.stem == "ood":
-                name = node.targets[0].id if isinstance(node, ast.Assign) else getattr(node, "name", None)
-                if name not in OOD_INFERENCE:
-                    continue
-            body.append(InlineNames(names).visit(node))
-        bodies.append(f"# {path.name}\n" + ast.unparse(ast.Module(body=body, type_ignores=[])))
-    if candidate == "hybrid":
-        imports["import pickle"] = None
-        bodies.append(PICKLE_LOADER.strip())
-    return "\n\n".join(["\n".join(imports), *bodies]) + "\n"
-
-
-def inference_requirements(candidate: str = "power_law") -> str:
-    requirements = "numpy>=1.26\n"
-    if candidate == "hybrid":
-        major, minor = map(int, metadata.version("scikit-learn").split(".")[:2])
-        requirements += f"scikit-learn>={major}.{minor},<{major}.{minor + 1}\n"
-    return requirements
+def inference_requirements() -> str:
+    return "".join(f"{name}>={metadata.version(name)}\n" for name in INFERENCE_DEPENDENCIES)
 
 
 def imported_modules(source: str) -> set[str]:
@@ -135,29 +84,132 @@ def imported_modules(source: str) -> set[str]:
     return names
 
 
+# ---------------------------------------------------------------- single-file bundle
+def module_file(name: str) -> Path | None:
+    for directory in LOCAL_DIRECTORIES:
+        if (directory / f"{name}.py").exists():
+            return directory / f"{name}.py"
+    return None
+
+
+def line_span(node: ast.stmt) -> tuple[int, int]:
+    first = min([node.lineno, *(decorator.lineno for decorator in getattr(node, "decorator_list", []))])
+    return first, node.end_lineno
+
+
+def splice(source: str, edits: dict[tuple[int, int], str]) -> str:
+    """Replace whole line ranges (1-based, inclusive) of `source`; an empty text removes them."""
+    lines = source.splitlines()
+    for (first, last), text in sorted(edits.items(), reverse=True):
+        lines[first - 1:last] = text.splitlines()
+    return re.sub(r"\n{4,}", "\n\n\n", "\n".join(lines) + "\n")
+
+
+def is_main_guard(node: ast.stmt) -> bool:
+    return isinstance(node, ast.If) and isinstance(node.test, ast.Compare) and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__"
+
+
+def bound_names(node: ast.stmt) -> list[str]:
+    return [alias.asname or (alias.name.split(".")[0] if isinstance(node, ast.Import) else alias.name) for alias in node.names]
+
+
+def prune_unused_imports(source: str) -> str:
+    tree = ast.parse(source)
+    used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    edits = {line_span(node): "" for node in tree.body
+             if isinstance(node, (ast.Import, ast.ImportFrom)) and not any(name in used for name in bound_names(node))}
+    return splice(source, edits) if edits else source
+
+
+def drop_for_inference(name: str, source: str) -> str:
+    """Remove the training, diagnostic and command-line parts of a helper module, then the imports they leave unused."""
+    drop = NOT_FOR_INFERENCE.get(name)
+    if not drop:
+        return source
+    tree = ast.parse(source)
+    edits = {line_span(node): "" for node in tree.body if (isinstance(node, ast.FunctionDef) and node.name in drop) or is_main_guard(node)}
+    return prune_unused_imports(splice(source, edits))
+
+
+def rewrite_local_imports(source: str) -> tuple[str, list[str]]:
+    """Imports of our own modules become assignments from the namespace of that module, which the bundle defines earlier in the file."""
+    edits: dict[tuple[int, int], str] = {}
+    needed: list[str] = []
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module and module_file(node.module):
+            if any(alias.name == "*" for alias in node.names):
+                raise ValueError(f"from {node.module} import * cannot be inlined")
+            edits[line_span(node)] = f"{', '.join(bound_names(node))} = {', '.join(f'{node.module}.{alias.name}' for alias in node.names)}"
+            needed.append(node.module)
+        elif isinstance(node, ast.Import) and any(module_file(alias.name) for alias in node.names):
+            if not all(module_file(alias.name) for alias in node.names):
+                raise ValueError("an import mixing our own modules and others cannot be inlined")
+            edits[line_span(node)] = "\n".join(f"{alias.asname} = {alias.name}" for alias in node.names if alias.asname)
+            needed += [alias.name for alias in node.names]
+    return (splice(source, edits) if edits else source), needed
+
+
+def prepared(name: str) -> tuple[str, list[str]]:
+    """Source of one of our modules as it goes into the bundle, and the modules of ours it needs."""
+    source = drop_for_inference(name, vendor(module_file(name).read_text(encoding="utf-8")))
+    return rewrite_local_imports(source)
+
+
+def inlined_order(name: str) -> list[str]:
+    """The modules of ours that `name` needs, directly or not, dependencies first."""
+    order: list[str] = []
+
+    def visit(module: str, path: tuple[str, ...]) -> None:
+        if module in path:
+            raise ValueError(f"circular import: {' -> '.join((*path, module))}")
+        for dependency in prepared(module)[1]:
+            if dependency not in order:
+                visit(dependency, (*path, module))
+                order.append(dependency)
+    visit(name, ())
+    return order
+
+
+def check_reindentable(name: str, source: str) -> None:
+    """Inlining indents the code: only docstrings may span several lines, any other multi-line string would change."""
+    tree = ast.parse(source)
+    docstrings = {id(node.body[0].value) for node in ast.walk(tree) if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef))
+                  and node.body and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and "\n" in node.value and id(node) not in docstrings:
+            raise ValueError(f"{name}.py line {node.lineno}: a multi-line string that is not a docstring cannot be inlined")
+
+
+def inline_module(name: str) -> str:
+    body, _ = prepared(name)
+    check_reindentable(name, body)
+    return f"def _load_{name}():\n{textwrap.indent(body, '    ')}    return _namespace(locals())\n\n\n{name} = _load_{name}()\n"
+
+
+def bundle(candidate: str) -> str:
+    """The whole candidate as one source file: its own code unchanged, the modules it uses inlined before it as namespaces."""
+    body, _ = prepared(candidate)
+    modules = inlined_order(candidate)
+    tree = ast.parse(body)
+    has_docstring = bool(tree.body) and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Constant)
+    lines = body.splitlines()
+    head, rest = (lines[:tree.body[0].end_lineno], lines[tree.body[0].end_lineno:]) if has_docstring else ([], lines)
+    inlined = "\n\n".join(inline_module(module) for module in modules)
+    note = f"# Single file built by src.forecast.package: {', '.join(modules)} are inlined below, each as a namespace of the same name.\n" if modules else ""
+    return "\n".join([*head, "", note + PRELUDE, "", inlined, "", *rest]).rstrip() + "\n" if modules else body
+
+
+# ---------------------------------------------------------------- folder
 def check_self_contained(folder: Path) -> None:
-    source = folder / "submission.py"
-    outside = imported_modules(source.read_text(encoding="utf-8")) - (sys.stdlib_module_names | {"numpy"})
-    if outside:
-        raise ValueError(f"{source.name} imports {sorted(outside)}: not self-contained")
-
-
-def check_layout(folder: Path) -> Path:
-    entries = {item.name: item for item in folder.iterdir()}
-    weights = {"weights.json", "weights.pkl"} & entries.keys()
-    if (len(weights) != 1 or entries.keys() != {"submission.py", "requirements.txt"} | weights
-            or any(not item.is_file() or item.is_symlink() for item in entries.values())):
-        raise ValueError(f"{folder}: expected exactly submission.py, requirements.txt and one weights file, found {sorted(entries)}")
-    check_self_contained(folder)
-    return entries[next(iter(weights))]
-
-
-def write_weights(path: Path, weights: dict) -> None:
-    if path.suffix == ".pkl":
-        payload = {**weights, "min_detector_rows": MIN_DETECTOR_ROWS}
-        path.write_bytes(pickle.dumps(payload, protocol=4))
-    else:
-        write_text(path, json.dumps(weights, allow_nan=False))
+    """Every import of submission.py is the standard library or numpy; the folder holds the submission files and nothing else."""
+    allowed = set(sys.stdlib_module_names) | set(INFERENCE_DEPENDENCIES)
+    for file in sorted(folder.glob("*.py")):
+        outside = imported_modules(file.read_text(encoding="utf-8")) - allowed
+        if outside:
+            raise ValueError(f"{file.name} imports {sorted(outside)}: not self-contained")
+    files = {entry.name for entry in folder.iterdir()}
+    if files - SUBMISSION_FILES or not {"submission.py", "requirements.txt"} <= files:
+        raise ValueError(f"{folder} holds {sorted(files)}: expected submission.py, requirements.txt and weights.json only")
 
 
 def ensure_empty(out: Path) -> None:
@@ -175,13 +227,13 @@ def assemble_folder(candidate: str, out: Path, weights: dict | None, kit: Path |
     if candidate == "mean_rate":
         if kit is None:
             raise SystemExit("mean_rate is the organizers' own submission: pass --kit")
-        source = (kit / "submissions" / "mean_rate" / "submission.py").read_text(encoding="utf-8")
+        shutil.copy(kit / "submissions" / "mean_rate" / "submission.py", out / "submission.py")
     else:
-        source = inline_source(candidate)
-    write_text(out / "submission.py", source)
-    write_weights(out / ("weights.pkl" if candidate == "hybrid" else "weights.json"), weights if weights is not None else {})
-    write_text(out / "requirements.txt", inference_requirements(candidate))
-    check_layout(out)
+        write_text(out / "submission.py", bundle(candidate))
+    if weights is not None:
+        write_text(out / "weights.json", json.dumps(weights))
+    write_text(out / "requirements.txt", inference_requirements())
+    check_self_contained(out)
     return out
 
 
@@ -189,7 +241,7 @@ def smoke_test(folder: Path) -> list[float]:
     """Load and run the folder in a clean interpreter (-I: no PYTHONPATH, no cwd) started elsewhere, as the server's worker does."""
     with tempfile.TemporaryDirectory(prefix="package_smoke_") as elsewhere:
         result = subprocess.run([sys.executable, "-I", "-B", "-c", SMOKE, str(folder.resolve()), json.dumps(FEATURES)],
-                                cwd=elsewhere, capture_output=True, text=True, encoding="utf-8", errors="replace")
+                                cwd=elsewhere, capture_output=True, text=True, encoding="utf-8", errors="replace")  # -B: no bytecode in the folder
     if result.returncode:
         raise RuntimeError(f"{folder} does not run on its own:\n{result.stderr[-2000:]}")
     values = json.loads(result.stdout.strip().splitlines()[-1])

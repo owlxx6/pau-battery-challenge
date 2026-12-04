@@ -24,11 +24,11 @@ from pathlib import Path
 import pandas as pd
 
 from src.forecast import package, score
-from src.forecast.common import load_json
 
 HARNESS_DEPENDENCIES = ["pandas"]
 TOLERANCE = 1e-6
 SPLITS = ["v1", "v2"]
+STRICT_CANDIDATES = {"power_law", "hybrid"}
 RETRIES = 4
 RETRY_SECONDS = 8
 
@@ -57,16 +57,11 @@ def build_environment(python: str, directory: Path, requirements: Path) -> tuple
 
 
 def run_one(evaluator: Path, valid: Path, folder: Path, split: str, weights: Path | None, interpreter: Path) -> dict:
-    packaged_weights = package.check_layout(folder)
     with tempfile.TemporaryDirectory(prefix="server_check_run_", ignore_cleanup_errors=True) as tmp:
         copy = Path(tmp) / folder.name
         shutil.copytree(folder, copy)
         if weights is not None:
-            target = copy / packaged_weights.name
-            if weights.suffix == target.suffix:
-                shutil.copyfile(weights, target)
-            else:
-                package.write_weights(target, load_json(weights))
+            shutil.copy(weights, copy / "weights.json")
         try:
             report = score.run_official(evaluator, valid / split, copy / "submission.py", Path(tmp) / "report.json", str(interpreter))
         except RuntimeError as error:
@@ -82,7 +77,7 @@ def verdict(run: dict, reference: float | None) -> tuple[str, bool]:
     if reference is None:
         return "ok (finite)", True
     difference = run["mae"] - reference
-    return (f"matches reference {reference:.3f} (diff {difference:+.1e})" if abs(difference) <= TOLERANCE
+    return (f"matches reference {reference:.4f} (diff {difference:+.1e})" if abs(difference) <= TOLERANCE
             else f"DIFFERS from reference {reference:.9f} (diff {difference:+.1e})"), abs(difference) <= TOLERANCE
 
 
@@ -103,7 +98,11 @@ def main() -> None:
 
     groups: dict[str, list[Path]] = {}
     for folder in args.folders:
-        package.check_layout(folder)
+        package.check_self_contained(folder)
+        if folder.name in STRICT_CANDIDATES and any(
+            not (folder / name).is_file() or (folder / name).is_symlink() for name in package.SUBMISSION_FILES
+        ):
+            raise SystemExit(f"{folder}: expected exactly three regular files: {', '.join(sorted(package.SUBMISSION_FILES))}")
         groups.setdefault((folder / "requirements.txt").read_text(encoding="utf-8"), []).append(folder)
     if args.venv_dir and (args.venv_dir.exists() or len(groups) > 1):
         raise SystemExit("--venv-dir must not exist and is only usable with folders that share one requirements.txt")
@@ -120,13 +119,14 @@ def main() -> None:
                 for split in SPLITS:
                     runs = [("all-cells weights (in-sample, only has to run)", None, None)]
                     split_weights = validation / f"weights_{split}.json"
-                    if split_weights.is_file():
-                        known = reference.get((folder.name, split)) if reference is not None else None
-                        if folder.name in {"power_law", "hybrid"} and known is None:
+                    known = reference.get((folder.name, split)) if reference is not None else None
+                    if folder.name in STRICT_CANDIDATES:
+                        if not split_weights.is_file():
+                            raise SystemExit(f"missing validation weights: {split_weights}")
+                        if known is None or not math.isfinite(known):
                             raise SystemExit(f"missing official reference for {folder.name}/{split} in {args.reference}")
+                    if split_weights.is_file():
                         runs.append((f"{split} weights", split_weights, known))
-                    elif folder.name in {"power_law", "hybrid"}:
-                        raise SystemExit(f"missing validation weights: {split_weights}")
                     for label, weights, known in runs:
                         run = run_one(args.evaluator, args.valid, folder, split, weights, interpreter)
                         text, passed = verdict(run, known)
