@@ -57,6 +57,8 @@ Commands run from the repo root. Windows: .venv\Scripts\python ...   macOS/Linux
    Exploratory analysis (figures, findings, feature selection, nested CV), writes results/eda/<dataset>/:
      python -m src.eda --config configs/<dataset>.json --out results/eda/<dataset>/
      then try its selection: --experiment results/eda/<dataset>/eda_selected.yaml
+   Daher starter kit exploration (train.parquet only; the kit folder is listed and hashed, never run). Needs pyarrow to read the parquet:
+     python -m src.daher_eda --data data/raw/daher/train.parquet --out results/daher_eda/ --kit <kit folder>
    Predictions on test cells (one experiment per target), writes results/predictions_<run_id>.csv
    and models/<run_id>.joblib:
      python -m src.run predict --config configs/<dataset>.json --experiment configs/experiments/ridge.yaml --test-cells C1,C2
