@@ -68,12 +68,19 @@ def append_log(rows: list[dict], log_path: Path) -> None:
     new.to_csv(log_path, index=False)
 
 
+FILL_ME = "FILL ME"  # placeholder used in configs/_data_template.json
+
+
 def read_config(path: Path) -> dict:
     text = path.read_text(encoding="utf-8")
-    return json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
+    config = json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
+    todo = sorted(key for key, value in config.items() if value == FILL_ME)
+    if todo:
+        raise SystemExit(f"{path}: fill these keys first: {todo} (see the _comments in configs/_data_template.json)")
+    return config
 
 
-EXPERIMENT_KEYS = {"model", "features", "target", "params", "notes", "energy_repeats"}
+EXPERIMENT_KEYS = {"model", "features", "columns", "target", "params", "notes", "energy_repeats"}
 
 
 def load_experiments(specs: list[str]) -> list[dict]:
@@ -102,6 +109,8 @@ def load_experiments(specs: list[str]) -> list[dict]:
             "targets": [targets] if isinstance(targets, str) else list(targets),
             "params": spec.get("params") or {}, "notes": spec.get("notes", ""),
             "energy_repeats": spec.get("energy_repeats"),
+            # optional: keep only these columns of the feature sets (e.g. written by src.eda); cycle is always kept
+            "columns": None if spec.get("columns") is None else list(spec["columns"]),
         }
         if set(experiment["targets"]) - {"SoH", "RUL"}:
             raise SystemExit(f"{file}: target must be SoH and/or RUL")
@@ -130,12 +139,20 @@ def prepare_dataset(config: dict, feature_sets: list[str]) -> tuple[pd.DataFrame
 
 
 def experiment_features(experiment: dict, columns: dict[str, list[str]]) -> list[str]:
-    return ["cycle"] + [c for name in experiment["feature_sets"] for c in columns[name]]
+    available = [c for name in experiment["feature_sets"] for c in columns[name]]
+    if experiment.get("columns") is None:
+        return ["cycle"] + available
+    unknown = sorted(set(experiment["columns"]) - set(available) - {"cycle"})
+    if unknown:
+        raise SystemExit(f"{experiment['file']}: columns {unknown} are not produced by feature sets "
+                         f"{experiment['feature_sets']}")
+    return ["cycle"] + [c for c in available if c in experiment["columns"]]  # feature-set order, stable
 
 
 def experiment_fields(experiment: dict) -> dict:
     return {"experiment": experiment["name"], "experiment_file": experiment["file"], "model": experiment["model"],
             "feature_sets": ",".join(experiment["feature_sets"]), "params": json.dumps(experiment["params"]),
+            "columns": "" if experiment.get("columns") is None else ",".join(experiment["columns"]),
             "notes": experiment["notes"]}
 
 

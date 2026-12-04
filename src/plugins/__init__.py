@@ -1,7 +1,7 @@
 """Teammate plugins: one file per idea, src/plugins/<name>.py, auto-discovered.
 
 A plugin file registers models and/or feature sets with the decorators
-@register_model (src/models.py) and @register_features (src/features.py).
+@register_model (src/models.py) and @register_cycle_features (src/features.py).
 See src/plugins/_example.py. Files starting with "_" are not auto-loaded.
 """
 import importlib
