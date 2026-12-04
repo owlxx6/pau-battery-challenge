@@ -66,6 +66,10 @@ Commands run from the repo root. Windows: .venv\Scripts\python ...   macOS/Linux
      python -m src.forecast.package --candidate power_law --out submissions_final/power_law      (the folder to hand in: submission.py with all the code, weights.json fitted on all cells, requirements.txt; also --candidate hybrid)
      python -m src.forecast.server_check submissions_final/power_law      (fresh venv, pip --only-binary=:all:, organizers' scorer)
    Hybrid / out-of-domain findings: src/forecast/domain_transfer.txt
+   power_law v2 study (pre-registered, negative result): src/forecast/power_law_v2_preregistration.txt and power_law_v2_report.txt
+     python -m src.forecast.cv run --out results/forecast/cv      (5-fold CV x 3 seeds, leave-one-domain-out, v1, v2 on the official scorer)
+     python -m src.forecast.cv report --out results/forecast/cv      (the decision rule applied)
+     python -m src.forecast.diagnose --cv results/forecast/cv      (where power_law's error comes from)
    Predictions on test cells (one experiment per target), writes results/predictions_<run_id>.csv
    and models/<run_id>.joblib:
      python -m src.run predict --config configs/<dataset>.json --experiment configs/experiments/ridge.yaml --test-cells C1,C2

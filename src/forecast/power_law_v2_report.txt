@@ -1,0 +1,81 @@
+power_law v2: NEGATIVE RESULT (2026-12-04)
+
+Decision: power_law_v2 is REJECTED by the pre-registered rule (src/forecast/power_law_v2_preregistration.txt, sha256
+23f5013d66500e49e8125504d20544849720ea7e7777af8d3d265a3d0a5f3b3d, unchanged when the rule was applied). power_law v1 stays the submission.
+Nothing in submissions_final/ or in the candidates that are submitted was touched.
+
+1. RESULTS (the organizers' evaluate_future_soh.py, macro-cell MAE of the held-out cells, SoH points, lower is better)
+
+   candidate               v1      v2    CV mean   LODO b346  LODO d18b  LODO e304  LODO mean
+   power_law             5.1215  4.2862   4.8189     11.8944     8.4983     5.3321     8.5749
+   power_law_v2          5.1136  5.7166   4.8291     11.6990     4.8267     4.4641     6.9966
+   (diagnostic) A only   5.1149  5.7234   4.8612     11.8954     4.5152     4.6368     7.0158
+   (diagnostic) B only   5.0846  4.3364   4.7937     11.8130     8.9801     5.0102     8.6011
+
+   CV = 5-fold whole-cell cross-validation stratified by domain, seeds 0, 1, 2 (15 scores). Mean per seed, power_law: 4.8184, 4.8142, 4.8242;
+   power_law_v2: 4.7811, 4.8440, 4.8622. LODO = leave-one-domain-out: the models are fitted on the other two domains. A = ridge prior +
+   gate only; B = recent-weighted fit + exponent cap only. A and B are diagnostics fixed in advance, never used for the decision.
+   power_law reproduces 5.1215 and 4.2862 (5.121499, 4.286177) through the same harness, and every replay matched the official score (1e-6).
+
+2. DECISION RULE (all five must hold)
+
+   (1) CV mean gain >= 0.2                 FAIL   gain -0.0102 (s.e. 0.0302)
+   (2) CV wins on >= 8 of 15 folds         FAIL   7 of 15
+   (3) LODO wins on every domain           PASS   b346, d18b, e304 all lower
+   (4a) v1 below 5.1215                    PASS   5.1136
+   (4b) v2 not above 4.2862                FAIL   5.7166 (+1.43)
+
+3. READING
+
+   - In domain there is nothing to gain from the prior: CV -0.010 (7 of 15 folds), v1 -0.008. Near training twins the gate keeps the kernel
+     prior of power_law, which is already conditioned on stress; the ridge changes little where the kernel is trusted.
+   - v2 (fitted on b346 only, tested on the hot cells of e304 and d18b): 12 of 16 cells get worse, +1.43 on average, not one outlier
+     (without the worst cell still +1.22). Likely cause, not tested here: a ridge fitted on b346 alone has never seen the stress of the e304 cells
+     (hot, about 50 C) and extrapolates badly beyond the range of its training cells.
+   - LODO (fitted on the other two domains): -1.58 on average. d18b 8.50 to 4.83 (5 of 6 cells better), e304 5.33 to 4.46 (8 of 10), b346
+     11.89 to 11.70 (fitted on 16 cells only). When the training domains span the stress of the held-out one, the ridge generalises.
+   - The two readings disagree because they ask different questions: v2 trains on ONE domain, LODO on two. The final model trains on
+     all three domains, so an unseen test domain is closer to LODO than to v2, but nothing in the data says how far from the training
+     range the hidden domains are. The rule was written to stop us from betting on that, and it is respected.
+   - B alone (diagnostic): CV +0.025 (s.e. 0.010), 13 of 15 folds, v1 5.0846, v2 4.3364 (+0.050). A small and consistent in-domain
+     gain, far below the 0.2 bar.
+   - Caveats: the 15 CV scores share cells across the three seeds, so the standard error is optimistic; LODO has three points, two of them
+     small domains (6 and 10 cells); the knee flag below is a descriptive rule, not a model of the cells.
+
+4. DIAGNOSIS OF power_law (python -m src.forecast.diagnose; macro-cell, v1, v2 and out-of-fold over all 131 cells)
+
+   - One cell dominates: an e304 cell (cell_bd3d8ef...) has MAE about 20 in v1 (20.18), in v2 (20.23) and out of fold (20.28), four times the
+     average. Without it v1 would be 4.52 and v2 3.22. The 10 % worst cells carry 36 % (v1), 39 % (v2) and 29 % (out of fold) of the total error.
+   - Domain: out of fold b346 4.78 (115 cells, 87 % of the macro MAE), d18b 4.77, e304 5.25. No domain is hard once it has training
+     cells; the e304 figure of 12.4 in v1 is that single cell (2 e304 cells in v1).
+   - Knee cells (fade rate in the last 30 % of the life >= 2x the earlier rate; 35 of 131 cells): NOT worse. Out of fold 4.48 vs 4.94 for the
+     others; v1 3.75 vs 5.85; v2 4.89 vs 4.08. The worst b346 cells (MAE 14 to 15) are not knee cells. The knee hypothesis is not
+     supported as the main driver.
+   - Horizon: out-of-fold macro MAE 2.44 (<=50 EFC), 4.37 (50-200), 4.25 (200-500), 5.26 (>500); v1 2.58, 4.85, 5.11, 4.09; v2 1.38, 3.13,
+     5.79, 4.81. The error grows with the horizon, but not in a straight line.
+   - History length is where the error is. Origins with fewer than 5 check-ups carry about 72 % of the macro MAE (v1 + v2: 3.45 of 4.80;
+     out of fold, seed 0: 3.49 of 4.82). Origins with at most one check-up are 4.9 % of the pairs, have MAE 6.1 and carry 1.55 (32 %); the first
+     32 rows are 3.3 % of the pairs, MAE 6.7, 1.05 (22 %). Origins with 10 or more check-ups are 45 % of the pairs and carry 0.52 (11 %).
+     Early in a cell's life the prior decides, so that is where an improvement has to come from.
+
+5. WHAT THIS LEAVES OPEN (each needs its own pre-registration; do not select on this cross-validation)
+
+   - A guard on the ridge: use the stress ridge only where the cell's features lie inside the range seen in training and fall back to the
+     kernel prior otherwise. It targets exactly the v2 failure and keeps the LODO gain.
+   - Deciding what the hidden out-of-domain cells resemble (LODO or v2) before weighing the two: the same variant is -1.58 on one and +1.43
+     on the other.
+   - Early origins (fewer than 5 check-ups) are 72 % of the error: a better prior for them is worth more than any change of the fit.
+
+6. A ROBUSTNESS GAP FOUND ON THE WAY (not fixed here: it is in the code shared with residual_ml and the hybrid)
+
+   CellCache.descriptor() takes np.median of five columns over the first 200 rows. One NaN in t_mean, soc_mean, soc_std, i_rms or
+   rest_fraction in those rows makes the descriptor NaN, so power_law (and residual_ml and the hybrid) predict NaN for the whole cell, and the
+   organizers' scorer stops the run ("a finite prediction per target is required"). train.parquet has no NaN in the 27 features and no
+   non-positive duration, so it is a latent risk, not an observed one. A nanmedian with a finite guard would leave every output unchanged
+   on clean data.
+
+7. REPRODUCE
+
+   python -m src.forecast.cv run --out results/forecast/cv        (80 tasks, about 25 minutes on 18 workers)
+   python -m src.forecast.cv report --out results/forecast/cv
+   python -m src.forecast.diagnose --cv results/forecast/cv
