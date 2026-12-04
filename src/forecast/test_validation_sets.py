@@ -1,0 +1,73 @@
+"""Fixed validation sets and the lockbox's scorer guard. Synthetic inputs only."""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import pandas as pd
+
+from src.forecast import score, validation
+
+
+class FixedValidationTest(unittest.TestCase):
+    def test_materializes_whole_cells_and_preserves_the_schema(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            train = root / "train.parquet"
+            frame = pd.DataFrame({"cell_id": ["a", "b", "a"], "domain_id": ["x", "x", "x"], "EFC": [1, 1, 2]})
+            frame.to_parquet(train, index=False)
+            schema = root / "schema.json"
+            schema.write_bytes(b'{"features":["EFC"]}\n')
+            (root / "smoke.json").write_text(json.dumps({"domains": {"x": ["a"]}}), encoding="utf-8")
+            with patch.object(validation, "FIXED_SETS", root):
+                validation.write_fixed_validation(train, schema, root, "smoke")
+            together = root / "smoke"
+            self.assertEqual({path.name for path in together.iterdir()}, {"schema.json", "test.parquet"})
+            self.assertEqual((together / "schema.json").read_bytes(), schema.read_bytes())
+            self.assertEqual(pd.read_parquet(together / "test.parquet")["EFC"].tolist(), [1, 2])
+
+    def test_lockbox_weights_exclude_both_lockbox_and_v1_validation_cells(self):
+        splits = {"v1": {"train": ["a", "b", "d"], "valid": ["c"]}, "v2": {"valid": ["d"]}}
+        frame = pd.DataFrame()
+        with patch.object(validation, "fixed_cell_ids", side_effect=[{"a"}, {"b"}]):
+            self.assertEqual(validation.lockbox_split(frame, splits), {"train": ["b", "d"], "valid": ["a"]})
+        for selected, label in (("c", "v1"), ("d", "v2"), ("b", "smoke")):
+            with self.subTest(split=label), patch.object(validation, "fixed_cell_ids", side_effect=[{selected}, {"b"}]):
+                with self.assertRaisesRegex(ValueError, label):
+                    validation.lockbox_split(frame, splits)
+
+
+class LockboxGuardTest(unittest.TestCase):
+    def test_direct_and_cli_entry_points_refuse_to_start_without_final(self):
+        with patch.object(score.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "--final"):
+                score.run_official(Path("kit.py"), Path("data/valid/lockbox"), Path("submission.py"), Path("report.json"))
+            run.assert_not_called()
+        with patch.object(sys, "argv", ["score", "candidate", "--splits", "lockbox"]):
+            with self.assertRaises(SystemExit) as error:
+                score.main()
+            self.assertEqual(error.exception.code, 2)
+
+    def test_final_invocation_and_official_attempt_are_appended(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / "report.json"
+            report.write_text("{}", encoding="utf-8")
+            log = root / "audit" / "final-runs.jsonl"
+            argv = ["score", "candidate", "--splits", "lockbox", "--final", "--evaluator", str(root / "missing.py")]
+            with patch.object(score, "FINAL_AUDIT", log), patch.object(sys, "argv", argv):
+                with self.assertRaisesRegex(SystemExit, "not found"):
+                    score.main()
+                with patch.object(score.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+                    score.run_official(Path("kit.py"), root / "lockbox", Path("submission.py"), report, final=True)
+                    run.assert_called_once()
+            records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual([entry["event"] for entry in records], ["invocation", "official_attempt"])
+            self.assertTrue(all(entry["timestamp_utc"].endswith("+00:00") for entry in records))
+
+    def test_final_score_cannot_fall_back_to_all_cells_weights(self):
+        with self.assertRaisesRegex(FileNotFoundError, "weights_lockbox.json"):
+            score.evaluate(Path("candidate"), "lockbox", Path("kit.py"), Path("data/valid"), final=True)

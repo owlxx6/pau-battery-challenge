@@ -16,7 +16,7 @@ from pathlib import Path
 import pandas as pd
 
 from src.forecast import fitting, ood, protocol
-from src.forecast.validation import split_cells
+from src.forecast.validation import lockbox_split, split_cells
 
 CODE = Path(__file__).resolve().parent
 MODELS = ["mean_rate", "anchor_only", "per_cell_rate", "power_law", "residual_ml"]
@@ -79,12 +79,15 @@ def main() -> None:
     parser.add_argument("--kit", type=Path, required=True, help="folder with submissions/mean_rate/ of the organizers' kit (copied, never modified)")
     parser.add_argument("--out", type=Path, default=Path("results/forecast/submissions"))
     parser.add_argument("--models", nargs="+", default=MODELS, choices=[*MODELS, "hybrid"])
-    parser.add_argument("--splits", nargs="+", default=["v1", "v2", "final"], choices=["v1", "v2", "final"])
+    parser.add_argument("--splits", nargs="+", default=["v1", "v2", "final"], choices=["v1", "v2", "final", "lockbox"],
+                        help="lockbox fits on v1 training cells with the committed lockbox cells removed")
     args = parser.parse_args()
 
     train = pd.read_parquet(args.data)
     cells = protocol.cells_from_frame(train)
     splits = split_cells(train)
+    if "lockbox" in args.splits:
+        splits["lockbox"] = lockbox_split(train, splits)
     folders = assemble(args.out, args.kit, args.models)
     for split in args.splits:
         started = time.perf_counter()
