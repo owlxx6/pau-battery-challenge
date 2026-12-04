@@ -2,7 +2,6 @@
 import copy
 import importlib.util
 import json
-import re
 import sys
 import tempfile
 import unittest
@@ -11,11 +10,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.forecast import package, server_check
+from src.forecast import ood, package, server_check
 from src.forecast.schema import FEATURES
 from src.forecast.test_forecast import synthetic_cells, trained_weights
 
-CANDIDATES = ["anchor_only", "per_cell_rate", "power_law", "residual_ml"]
+CANDIDATES = ["anchor_only", "per_cell_rate", "power_law", "residual_ml", "hybrid"]
 LOG_HORIZON = 2  # column of log1p(horizon from the last check-up) in residual_ml's feature matrix
 
 
@@ -27,19 +26,16 @@ def hostile_ensemble() -> dict:
 
 
 def load_packaged(folder: Path):
-    """Import submission.py the way the organizers' worker does (folder first on sys.path) and call load_model()."""
-    for name in ("common", "power_law"):
-        sys.modules.pop(name, None)
-    sys.path.insert(0, str(folder))
+    """Load the generated worker without leaving bytecode in its folder."""
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
     try:
         spec = importlib.util.spec_from_file_location(f"packaged_{folder.name}", folder / "submission.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module, module.load_model()
     finally:
-        sys.path.remove(str(folder))
-        for name in ("common", "power_law"):
-            sys.modules.pop(name, None)
+        sys.dont_write_bytecode = previous
 
 
 def through_json(frame: pd.DataFrame) -> pd.DataFrame:
@@ -48,15 +44,28 @@ def through_json(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 class PackageHelpersTest(unittest.TestCase):
-    def test_vendor_drops_the_src_fallback_and_keeps_the_local_import(self) -> None:
-        source = "import numpy as np\n\ntry:\n    from common import A, B\n    import power_law\nexcept ImportError:  # repo\n    from src.forecast.common import A, B\n    from src.forecast.candidates import power_law\n\nx = 1\n"
-        self.assertEqual(package.vendor(source), "import numpy as np\n\nfrom common import A, B\nimport power_law\n\nx = 1\n")
+    def test_hybrid_inlines_detector_inference_only(self) -> None:
+        source = package.inline_source("hybrid")
+        self.assertIn("class OODDetector", source)
+        for excluded in ("def fit(", "def main(", "import pandas", "from src", "import ood", "import common"):
+            self.assertNotIn(excluded, source)
 
-    def test_requirements_are_lower_bounds_of_the_installed_versions_and_never_pinned(self) -> None:
-        text = package.inference_requirements()
-        self.assertNotIn("==", text)
-        self.assertTrue(all(re.fullmatch(r"[A-Za-z0-9_.-]+>=\d+(\.\d+)*\S*", line) for line in text.splitlines()), text)
-        self.assertEqual({line.split(">=")[0] for line in text.splitlines()}, set(package.INFERENCE_DEPENDENCIES))
+    def test_requirements_use_a_loose_numpy_floor_and_bound_hybrid_to_the_training_minor(self) -> None:
+        self.assertEqual(package.inference_requirements(), "numpy>=1.26\n")
+        major, minor = map(int, package.metadata.version("scikit-learn").split(".")[:2])
+        self.assertEqual(package.inference_requirements("hybrid"), f"numpy>=1.26\nscikit-learn>={major}.{minor},<{major}.{minor + 1}\n")
+
+    def test_layout_rejects_extra_files_and_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = package.assemble_folder("anchor_only", Path(tmp) / "anchor_only", None)
+            cache = folder / "__pycache__"
+            cache.mkdir()
+            with self.assertRaisesRegex(ValueError, "exactly"):
+                package.check_layout(folder)
+            cache.rmdir()
+            (folder / "common.py").touch()
+            with self.assertRaisesRegex(ValueError, "exactly"):
+                package.check_layout(folder)
 
     def test_a_folder_that_imports_src_or_a_third_party_module_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -89,6 +98,7 @@ class PackagedFolderTest(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cells = synthetic_cells()
         weights = trained_weights(cells)
+        weights["hybrid"] = {**weights["residual_ml"], "ood": ood.fit(cells)}
         cls.folders = {name: package.assemble_folder(name, Path(cls.tmp.name) / name, weights[name]) for name in CANDIDATES}
         hostile = {**weights["residual_ml"], "ensemble": hostile_ensemble(), "shrink": 1.0}
         cls.folders["residual_ml_hostile"] = package.assemble_folder("residual_ml", Path(cls.tmp.name) / "residual_ml_hostile", hostile)
@@ -110,8 +120,9 @@ class PackagedFolderTest(unittest.TestCase):
         for name, folder in self.folders.items():
             with self.subTest(name):
                 files = {file.name for file in folder.iterdir()}
-                expected = {"submission.py", "common.py", "requirements.txt"} | ({"weights.json"} if name != "anchor_only" else set())
-                self.assertTrue(expected <= files, f"{name}: {sorted(files)}")
+                weight_file = "weights.pkl" if name == "hybrid" else "weights.json"
+                self.assertEqual(files, {"submission.py", "requirements.txt", weight_file})
+                self.assertEqual(package.check_layout(folder).name, weight_file)
                 for code in folder.glob("*.py"):
                     self.assertNotIn("src.forecast", code.read_text(encoding="utf-8"))
                 if name != "anchor_only":  # anchor_only has no weights to load
@@ -128,7 +139,7 @@ class PackagedFolderTest(unittest.TestCase):
         self.assertTrue((np.diff(out[order]) <= 1e-9).all(), f"{where}: SoH rises with the target EFC")
         last = history.iloc[-1]
         if bool(last["has_cu"]):  # at or after the last check-up, never above its SoH; before it, never above the first check-up
-            after = targets >= float(last["EFC_last_cu"])
+            after = np.ones(targets.shape, dtype=bool) if name in {"power_law", "hybrid"} else targets >= float(last["EFC_last_cu"])
             self.assertTrue((out[after] <= float(last["soh_last_cu"]) + 1e-9).all(), f"{where}: above the last check-up")
             self.assertTrue((out[~after] <= 100.0).all(), where)
 
@@ -162,6 +173,26 @@ class PackagedFolderTest(unittest.TestCase):
         self.each_candidate(history, targets, "targets before EFC_last_cu")
         before_origin = np.array([0.5, float(history["EFC"].iloc[10]), float(history["EFC"].iloc[-1]) - 1.0])
         self.each_candidate(history, before_origin, "targets before the origin")
+
+    def test_packaged_hybrid_retains_the_detector_and_caches_fallback(self) -> None:
+        class InvalidDetector:
+            def is_out_of_domain(self, history_df):
+                return np.nan
+
+        module, original = self.loaded["hybrid"]
+        self.assertIsInstance(original.detector, module.OODAdapter)
+        self.assertEqual(original.min_detector_rows, 33)
+        model = copy.deepcopy(original)
+        model.detector = InvalidDetector()
+        targets = np.array([5000.0, 100.0])
+        history = self.frame[FEATURES]
+        module.predict(model, history.iloc[:32], targets)
+        self.assertIsNone(model.out_of_domain)
+        for size in (33, 41):
+            prefix = history.iloc[:size]
+            np.testing.assert_array_equal(module.predict(model, prefix, targets), self.predict("power_law", prefix, targets))
+            self.assertIs(model.out_of_domain, True)
+            self.assertIn("nan", model.detector_error)
 
     def test_unsorted_targets_come_back_in_the_same_order(self) -> None:
         history = self.frame[FEATURES].iloc[:61]

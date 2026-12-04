@@ -3,33 +3,38 @@
     python -m src.forecast.package --candidate power_law --out submissions_final/power_law
         [--data data/raw/daher/train.parquet] [--kit data/raw/daher/kit] [--weights weights.json]
 
-The folder holds submission.py (load_model / predict as in the organizers' kit), the helper modules it needs copied next to it
-(imports rewritten so that nothing comes from src/), weights.json fitted on ALL the cells of --data, and requirements.txt with the
-inference dependencies as lower bounds taken from the versions installed here (never ==). Every path is relative to the folder.
+Each folder contains submission.py with its inference helpers inlined, requirements.txt, and one weights file.
+Hybrid uses weights.pkl. The other candidates use weights.json. Weights are fitted on all cells of --data by default.
 Nothing is overwritten: an existing non-empty --out stops the command.
 """
 import argparse
 import ast
 import json
 import math
-import re
-import shutil
+import pickle
 import subprocess
 import sys
 import tempfile
-import textwrap
 from importlib import metadata
 from pathlib import Path
 
 import pandas as pd
 
 from src.forecast import build, protocol
+from src.forecast.candidates.hybrid import MIN_DETECTOR_ROWS
 from src.forecast.schema import FEATURES
 
-CANDIDATES = build.MODELS
-INFERENCE_DEPENDENCIES = ["numpy"]  # the packaged code imports numpy and the standard library only
-# every candidate starts with "try: from common import ... / except ImportError: from src.forecast... import ..." (repo vs folder)
-FALLBACK = re.compile(r"^try:\n((?:    .*\n)+?)except ImportError:[^\n]*\n(?:    .*\n)+", re.MULTILINE)
+CANDIDATES = [*build.MODELS, "hybrid"]
+OOD_INFERENCE = {"CUMULATIVE", "FEATURE_NAMES", "prefix_descriptors", "describe", "_transform", "_distances", "OODDetector"}
+HELPER_NAMES = {
+    "power_law": {"Model": "PowerLawModel", "predict": "predict_power_law"},
+    "residual_ml": {"Model": "ResidualModel", "predict": "predict_residual", "FEATURE_NAMES": "RESIDUAL_FEATURE_NAMES"},
+}
+PICKLE_LOADER = '''
+def load_model() -> Model:
+    with (Path(__file__).resolve().parent / "weights.pkl").open("rb") as stream:
+        return model_from_weights(pickle.load(stream))
+'''
 
 SMOKE = """
 import importlib.util, json, sys
@@ -52,13 +57,72 @@ print(json.dumps(np.asarray(module.predict(model, history, np.array([60.0, 500.0
 """
 
 
-def vendor(source: str) -> str:
-    """Keep the folder-local imports only: drop the `except ImportError` fallback to src.forecast and unindent the try body."""
-    return FALLBACK.sub(lambda match: textwrap.dedent(match.group(1)), source)
+class InlineNames(ast.NodeTransformer):
+    def __init__(self, names: dict[str, str]) -> None:
+        self.names = names
+
+    def visit_Name(self, node: ast.Name) -> ast.Name:
+        node.id = self.names.get(node.id, node.id)
+        return node
+
+    def visit_Attribute(self, node: ast.Attribute):
+        if isinstance(node.value, ast.Name) and node.value.id in HELPER_NAMES:
+            name = HELPER_NAMES[node.value.id].get(node.attr, node.attr)
+            return ast.copy_location(ast.Name(id=name, ctx=node.ctx), node)
+        return self.generic_visit(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
+        node.name = self.names.get(node.name, node.name)
+        return self.generic_visit(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> ast.ClassDef:
+        node.name = self.names.get(node.name, node.name)
+        return self.generic_visit(node)
 
 
-def inference_requirements() -> str:
-    return "".join(f"{name}>={metadata.version(name)}\n" for name in INFERENCE_DEPENDENCIES)
+def inline_source(candidate: str) -> str:
+    """Flatten only the repository inference modules, keeping the public worker entry points."""
+    code = build.CODE
+    helpers = [code / "candidates" / name for name in build.HELPERS.get(candidate, [])]
+    sources = [code / "common.py", *helpers]
+    if candidate == "hybrid":
+        sources.append(code / "ood.py")
+    sources.append(code / "candidates" / f"{candidate}.py")
+    imports: dict[str, None] = {}
+    bodies = []
+    for path in sources:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = HELPER_NAMES.get(path.stem, {}) if path in helpers else {}
+        body = []
+        for node in tree.body:
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                continue  # module docstring
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                if path.stem != "ood" or ast.unparse(node) == "import numpy as np":
+                    imports[ast.unparse(node)] = None
+                continue
+            if isinstance(node, ast.Try) and all(isinstance(item, (ast.Import, ast.ImportFrom)) for item in node.body):
+                continue  # dual repo/local imports are provided by the inlined code
+            if isinstance(node, ast.FunctionDef) and node.name == "load_model" and (path in helpers or candidate == "hybrid"):
+                continue
+            if path.stem == "ood":
+                name = node.targets[0].id if isinstance(node, ast.Assign) else getattr(node, "name", None)
+                if name not in OOD_INFERENCE:
+                    continue
+            body.append(InlineNames(names).visit(node))
+        bodies.append(f"# {path.name}\n" + ast.unparse(ast.Module(body=body, type_ignores=[])))
+    if candidate == "hybrid":
+        imports["import pickle"] = None
+        bodies.append(PICKLE_LOADER.strip())
+    return "\n\n".join(["\n".join(imports), *bodies]) + "\n"
+
+
+def inference_requirements(candidate: str = "power_law") -> str:
+    requirements = "numpy>=1.26\n"
+    if candidate == "hybrid":
+        major, minor = map(int, metadata.version("scikit-learn").split(".")[:2])
+        requirements += f"scikit-learn>={major}.{minor},<{major}.{minor + 1}\n"
+    return requirements
 
 
 def imported_modules(source: str) -> set[str]:
@@ -72,13 +136,28 @@ def imported_modules(source: str) -> set[str]:
 
 
 def check_self_contained(folder: Path) -> None:
-    """Every import of every .py in the folder is the standard library, numpy or a module of the folder itself (so never src)."""
-    own = {file.stem for file in folder.glob("*.py")}
-    allowed = set(sys.stdlib_module_names) | set(INFERENCE_DEPENDENCIES) | own
-    for file in sorted(folder.glob("*.py")):
-        outside = imported_modules(file.read_text(encoding="utf-8")) - allowed
-        if outside:
-            raise ValueError(f"{file.name} imports {sorted(outside)}: not self-contained")
+    source = folder / "submission.py"
+    outside = imported_modules(source.read_text(encoding="utf-8")) - (sys.stdlib_module_names | {"numpy"})
+    if outside:
+        raise ValueError(f"{source.name} imports {sorted(outside)}: not self-contained")
+
+
+def check_layout(folder: Path) -> Path:
+    entries = {item.name: item for item in folder.iterdir()}
+    weights = {"weights.json", "weights.pkl"} & entries.keys()
+    if (len(weights) != 1 or entries.keys() != {"submission.py", "requirements.txt"} | weights
+            or any(not item.is_file() or item.is_symlink() for item in entries.values())):
+        raise ValueError(f"{folder}: expected exactly submission.py, requirements.txt and one weights file, found {sorted(entries)}")
+    check_self_contained(folder)
+    return entries[next(iter(weights))]
+
+
+def write_weights(path: Path, weights: dict) -> None:
+    if path.suffix == ".pkl":
+        payload = {**weights, "min_detector_rows": MIN_DETECTOR_ROWS}
+        path.write_bytes(pickle.dumps(payload, protocol=4))
+    else:
+        write_text(path, json.dumps(weights, allow_nan=False))
 
 
 def ensure_empty(out: Path) -> None:
@@ -96,16 +175,13 @@ def assemble_folder(candidate: str, out: Path, weights: dict | None, kit: Path |
     if candidate == "mean_rate":
         if kit is None:
             raise SystemExit("mean_rate is the organizers' own submission: pass --kit")
-        shutil.copy(kit / "submissions" / "mean_rate" / "submission.py", out / "submission.py")
+        source = (kit / "submissions" / "mean_rate" / "submission.py").read_text(encoding="utf-8")
     else:
-        sources = {"submission.py": build.CODE / "candidates" / f"{candidate}.py", "common.py": build.CODE / "common.py",
-                   **{helper: build.CODE / "candidates" / helper for helper in build.HELPERS.get(candidate, [])}}
-        for name, source in sources.items():
-            write_text(out / name, vendor(source.read_text(encoding="utf-8")))
-    if weights is not None:
-        write_text(out / "weights.json", json.dumps(weights))
-    write_text(out / "requirements.txt", inference_requirements())
-    check_self_contained(out)
+        source = inline_source(candidate)
+    write_text(out / "submission.py", source)
+    write_weights(out / ("weights.pkl" if candidate == "hybrid" else "weights.json"), weights if weights is not None else {})
+    write_text(out / "requirements.txt", inference_requirements(candidate))
+    check_layout(out)
     return out
 
 

@@ -39,18 +39,22 @@ class Model:
         self.residual = residual_ml.Model(weights)
         # The residual model embeds its fitted power law. Both routes share one cache.
         self.detector = detector
+        self.min_detector_rows = int(weights.get("min_detector_rows", MIN_DETECTOR_ROWS))
         self.out_of_domain: bool | None = True if detector is None else None
         self.detector_error: str | None = None
 
 
-def load_model() -> Model:
-    weights = load_json(Path(__file__).resolve().parent / "weights.json")
+def model_from_weights(weights: dict) -> Model:
     detector = OODAdapter(weights["ood"]) if "ood" in weights else None
     return Model(weights, detector)
 
 
+def load_model() -> Model:
+    return model_from_weights(load_json(Path(__file__).resolve().parent / "weights.json"))
+
+
 def predict(model: Model, history_df, target_efc) -> np.ndarray:
-    if model.detector is not None and model.out_of_domain is None and len(history_df) >= MIN_DETECTOR_ROWS:
+    if model.detector is not None and model.out_of_domain is None and len(history_df) >= model.min_detector_rows:
         try:
             decision = model.detector.is_out_of_domain(history_df.copy())
             if not isinstance(decision, (bool, np.bool_)):

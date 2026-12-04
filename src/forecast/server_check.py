@@ -23,7 +23,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.forecast import score
+from src.forecast import package, score
+from src.forecast.common import load_json
 
 HARNESS_DEPENDENCIES = ["pandas"]
 TOLERANCE = 1e-6
@@ -56,11 +57,16 @@ def build_environment(python: str, directory: Path, requirements: Path) -> tuple
 
 
 def run_one(evaluator: Path, valid: Path, folder: Path, split: str, weights: Path | None, interpreter: Path) -> dict:
+    packaged_weights = package.check_layout(folder)
     with tempfile.TemporaryDirectory(prefix="server_check_run_", ignore_cleanup_errors=True) as tmp:
         copy = Path(tmp) / folder.name
-        shutil.copytree(folder, copy, ignore=shutil.ignore_patterns("__pycache__", "weights_*.json"))
+        shutil.copytree(folder, copy)
         if weights is not None:
-            shutil.copy(weights, copy / "weights.json")
+            target = copy / packaged_weights.name
+            if weights.suffix == target.suffix:
+                shutil.copyfile(weights, target)
+            else:
+                package.write_weights(target, load_json(weights))
         try:
             report = score.run_official(evaluator, valid / split, copy / "submission.py", Path(tmp) / "report.json", str(interpreter))
         except RuntimeError as error:
@@ -97,6 +103,7 @@ def main() -> None:
 
     groups: dict[str, list[Path]] = {}
     for folder in args.folders:
+        package.check_layout(folder)
         groups.setdefault((folder / "requirements.txt").read_text(encoding="utf-8"), []).append(folder)
     if args.venv_dir and (args.venv_dir.exists() or len(groups) > 1):
         raise SystemExit("--venv-dir must not exist and is only usable with folders that share one requirements.txt")
@@ -112,15 +119,20 @@ def main() -> None:
                 validation = args.validation_weights or Path("results/forecast/submissions") / folder.name
                 for split in SPLITS:
                     runs = [("all-cells weights (in-sample, only has to run)", None, None)]
-                    if (validation / f"weights_{split}.json").exists():
-                        known = reference[(folder.name, split)] if reference is not None and (folder.name, split) in reference.index else None
-                        runs.append((f"{split} weights", validation / f"weights_{split}.json", known))
+                    split_weights = validation / f"weights_{split}.json"
+                    if split_weights.is_file():
+                        known = reference.get((folder.name, split)) if reference is not None else None
+                        if folder.name in {"power_law", "hybrid"} and known is None:
+                            raise SystemExit(f"missing official reference for {folder.name}/{split} in {args.reference}")
+                        runs.append((f"{split} weights", split_weights, known))
+                    elif folder.name in {"power_law", "hybrid"}:
+                        raise SystemExit(f"missing validation weights: {split_weights}")
                     for label, weights, known in runs:
                         run = run_one(args.evaluator, args.valid, folder, split, weights, interpreter)
                         text, passed = verdict(run, known)
                         ok &= passed
                         timing = f", predict {run['predict_s']:.1f} s" if "mae" in run else ""
-                        mae = f"MAE {run['mae']:.3f}" if "mae" in run else "no score"
+                        mae = f"MAE {run['mae']:.6f}" if "mae" in run else "no score"
                         lines.append(f"  {folder.name} / {split} / {label}: {mae}{timing} -> {text}")
                         print(lines[-1], flush=True)
     args.out.parent.mkdir(parents=True, exist_ok=True)
