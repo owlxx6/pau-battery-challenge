@@ -12,7 +12,7 @@ import pandas as pd
 
 from src.forecast import build, fitting, protocol
 from src.forecast.common import CellCache, PriorTable, ensemble_predict, make_monotone
-from src.forecast.candidates import anchor_only, per_cell_rate, power_law, residual_ml
+from src.forecast.candidates import anchor_only, hybrid, per_cell_rate, power_law, residual_ml
 from src.forecast.schema import FEATURES
 from src.forecast.validation import split_cells
 
@@ -159,6 +159,59 @@ class ModelContractTest(unittest.TestCase):
         residual_ml.predict(clone, frame[FEATURES].iloc[:90], np.array([100.0]))
         self.assertEqual(model.cache.n_rows, 60)  # the worker deep-copies the loaded model for every cell
         self.assertEqual(clone.cache.n_rows, 90)
+
+    def test_hybrid_routes_once_per_cell_from_the_first_history(self) -> None:
+        class Detector:
+            def __init__(self) -> None:
+                self.history_sizes = []
+
+            def is_out_of_domain(self, history_df) -> bool:
+                self.history_sizes.append(len(history_df))
+                return len(history_df) == 1
+
+        weights = self.weights["residual_ml"]
+        history = self.cells["cell_03"][FEATURES]
+        targets = np.array([100.0, 200.0])
+        pristine = hybrid.Model(weights, Detector())
+        routed = copy.deepcopy(pristine)
+        base = power_law.Model(weights["power_law"])
+        for size in (1, 25):
+            prefix = history.iloc[:size]
+            np.testing.assert_array_equal(hybrid.predict(routed, prefix, targets), power_law.predict(base, prefix, targets))
+        self.assertEqual(routed.detector.history_sizes, [1])
+        self.assertEqual(pristine.detector.history_sizes, [])
+
+        for model in (copy.deepcopy(pristine), hybrid.Model(weights)):
+            prefix = history.iloc[:25]
+            expected = residual_ml.predict(residual_ml.Model(weights), prefix, targets)
+            np.testing.assert_array_equal(hybrid.predict(model, prefix, targets), expected)
+
+    def test_hybrid_caps_targets_before_the_last_checkup_in_request_order(self) -> None:
+        class AlwaysOutOfDomain:
+            def is_out_of_domain(self, history_df) -> bool:
+                return True
+
+        history = self.cells["cell_03"][FEATURES].iloc[:100].copy()
+        history["EFC"] = np.arange(1.0, 101.0)
+        checkup = ["EFC_last_cu", "soh_last_cu"]
+        history[checkup] = np.nan
+        history.loc[97:98, checkup] = [98.0, 86.12]
+        history.loc[99, checkup] = [104.0, 85.0]
+        history["has_cu"] = history["EFC_last_cu"].notna()
+        targets = np.array([110.0, 101.0, 104.0])
+        weights = self.weights["residual_ml"]
+
+        for detector in (hybrid.AlwaysInDomain(), AlwaysOutOfDomain()):
+            with self.subTest(route=type(detector).__name__):
+                out = hybrid.predict(hybrid.Model(weights, detector), history, targets)
+                self.assertEqual(out.shape, targets.shape)
+                self.assertTrue(np.all((0.0 <= out) & (out <= 85.0)), out)
+                # The first requested EFC is the largest, so its score goes first
+                # even though its SoH is strictly below that of the other targets.
+                self.assertLess(out[0], out[2])
+                self.assertLessEqual(out[2], out[1])
+                if isinstance(detector, AlwaysOutOfDomain):
+                    np.testing.assert_array_equal(out[1:], [85.0, 85.0])
 
 
 class TransportNoiseTest(unittest.TestCase):
