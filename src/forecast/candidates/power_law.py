@@ -1,0 +1,59 @@
+"""Submission power_law: SoH(e) = 100 - b * e^c fitted on the cell's check-ups, shrunk toward a prior learned on training cells.
+
+Fit in log space, log(100 - SoH) = log b + c log e, as a Gaussian posterior: the prior (mean, covariance of (log b, c)) is the
+kernel-weighted average over the training cells with a similar stress profile, so with few check-ups the cell inherits the
+behaviour of similar cells and with many it trusts its own. The forecast is anchored on the last check-up:
+SoH(t) = anchor SoH - (b t^c - b anchor_EFC^c), clipped to [0, 100], never rising. numpy only; weights.json next to this file.
+"""
+from pathlib import Path
+
+import numpy as np
+
+try:
+    from common import CellCache, PriorTable, curve_from_decay, load_json, make_monotone
+except ImportError:  # imported from the repo package (training, tests)
+    from src.forecast.common import CellCache, PriorTable, curve_from_decay, load_json, make_monotone
+
+SOH_FLOOR = 0.05  # 100 - SoH is floored here before the log (a cell can start at 100.3 %)
+
+
+class Model:
+    def __init__(self, weights: dict) -> None:
+        self.strength = float(weights["strength"])          # prior covariance multiplier (smaller = trust the prior more)
+        self.noise_scale = float(weights["noise_scale"])    # multiplier of the check-up noise variance (larger = trust the prior more)
+        self.c_min, self.c_max = float(weights.get("c_min", 0.05)), float(weights.get("c_max", 3.0))
+        self.prior = PriorTable(weights["prior"])
+        self.cache = CellCache()
+
+
+def load_model() -> Model:
+    return Model(load_json(Path(__file__).resolve().parent / "weights.json"))
+
+
+def posterior(model: Model, cache: CellCache) -> tuple[float, float]:
+    """(log b, c) of the cell: Gaussian posterior mean given its check-ups and the stress-conditioned prior."""
+    descriptor = cache.descriptor()
+    mean, cov = model.prior.theta_prior(descriptor)
+    precision = np.linalg.inv(cov * model.strength)
+    noise = model.noise_scale * max(model.prior.noise_prior(descriptor), 1e-4)
+    e, s = cache.checkups()
+    A, b = precision.copy(), precision @ mean
+    if len(e):
+        X = np.c_[np.ones(len(e)), np.log(np.maximum(e, 1.0))]
+        y = np.log(np.maximum(100.0 - s, SOH_FLOOR))
+        A += X.T @ X / noise
+        b += X.T @ y / noise
+    log_b, c = np.linalg.solve(A, b)
+    return float(log_b), float(np.clip(c, model.c_min, model.c_max))
+
+
+def curve(model: Model, cache: CellCache, target_efc) -> np.ndarray:
+    log_b, c = posterior(model, cache)
+    scale = np.exp(log_b)
+    return curve_from_decay(cache, target_efc, lambda z: scale * np.maximum(z, 1.0) ** c)
+
+
+def predict(model: Model, history_df, target_efc) -> np.ndarray:
+    cache = model.cache.update(history_df)
+    prediction = make_monotone(target_efc, curve(model, cache, target_efc))
+    return np.minimum(prediction, np.clip(cache.anchor()[1], 0.0, 100.0))
