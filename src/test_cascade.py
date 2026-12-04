@@ -22,6 +22,22 @@ class ConformalTest(unittest.TestCase):
         widths = calibration.half_width(np.array([0.05, 0.5, 0.95]))
         self.assertTrue(widths[0] < widths[1] < widths[2])
 
+    def test_cell_calibration_one_score_per_cell(self) -> None:
+        rng = np.random.default_rng(0)
+        predictions = rng.uniform(0, 1, 400)
+        residuals = rng.uniform(0, 0.1, 400)
+        many = np.repeat([f"C{i}" for i in range(20)], 20)  # 20 cells: conformal rank exists (k = 19)
+        calibration = Calibration.fit(predictions, residuals, many, cell_quantile=1.0)
+        self.assertTrue(calibration.guaranteed)
+        bins = np.searchsorted(calibration.edges, predictions, side="right")
+        for b, q in enumerate(calibration.quantiles):  # 19th largest of the 20 per-cell maxima in the bin
+            cell_max = np.sort([residuals[(bins == b) & (many == c)].max() for c in np.unique(many[bins == b])])
+            self.assertEqual(q, cell_max[18])
+        two = np.repeat(["A", "B"], 200)  # 2 cells: no conformal rank, max over cells, flagged
+        few = Calibration.fit(predictions, residuals, two, cell_quantile=1.0)
+        self.assertFalse(few.guaranteed)
+        self.assertTrue(np.all(few.quantiles <= residuals.max()))
+
 
 class CascadeTest(unittest.TestCase):
     @classmethod
@@ -56,6 +72,21 @@ class CascadeTest(unittest.TestCase):
         self.assertTrue(set(out["route"]) <= {"L1", "L2"})
         self.assertTrue((out["lower"] <= out["pred"]).all() and (out["pred"] <= out["upper"]).all())
         self.assertTrue(out.loc[out["route"] == "L1", "pred2"].isna().all())  # level 2 runs only when routed
+
+    def test_out_of_domain_stays_on_level1_and_is_flagged(self) -> None:
+        cascade = self.fit(self.dataset)
+        cascade = {**cascade, "tau": 0.0}  # every in-domain row would go to level 2
+        rows = self.dataset[self.dataset["cell_id"].isin(self.test)].head(5).copy()
+        rows["v_drop"] = rows["v_drop"] + 100 * rows["v_drop"].abs().max()  # far outside the training range
+        out = apply_cascade(cascade, rows)
+        self.assertTrue((out["route"] == "L1").all())  # never sent to the tree model
+        self.assertTrue(out["inspection"].all())
+
+    def test_cell_calibration_runs_end_to_end(self) -> None:
+        cascade = fit_cascade(self.dataset, "SoH", self.exp1, self.feats1, self.exp2, self.feats2, self.train,
+                              {"kind": "loco"}, by_cell=True)
+        self.assertEqual(cascade["calibration_mode"], "cells")
+        self.assertTrue(np.isfinite(cascade["level1"]["calibration"].quantiles).all())
 
 
 if __name__ == "__main__":
