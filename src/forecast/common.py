@@ -18,6 +18,13 @@ def load_json(path: Path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def _median(values: list[float]) -> float:
+    """Median of the finite values of a stress column. NaN when none is finite (np.nanmedian warns on an all-NaN slice); the prior treats
+    a NaN component as an average one (PriorTable.weights). Identical to np.median when the column is clean."""
+    array = np.asarray(values, float)
+    return float(np.nanmedian(array)) if np.isfinite(array).any() else float("nan")
+
+
 class CellCache:
     """Per-cell state built incrementally from the history table."""
 
@@ -78,7 +85,7 @@ class CellCache:
 
     def descriptor(self) -> np.ndarray:
         """Stress descriptor of the cell (see STRESS_NAMES): median over the first STRESS_ROWS rows plus cumulative shares."""
-        medians = [float(np.median(self._stress[c])) for c in _MEDIAN_COLUMNS]
+        medians = [_median(self._stress[c]) for c in _MEDIAN_COLUMNS]
         hours = max(self.age_days * 24.0, 1e-6)
         return np.array(medians + [self.hot_hours / hours, self.high_soc_hours / hours, self.origin_efc / max(self.age_days, 1e-6)])
 
@@ -126,6 +133,7 @@ class PriorTable:
 
     def weights(self, descriptor) -> np.ndarray:
         z = (np.asarray(descriptor, float) - self.center) / self.scale
+        z = np.where(np.isfinite(z), z, 0.0)  # a missing component counts as an average one (the training mean): no NaN weights
         w = np.exp(-0.5 * ((self._z - z) ** 2).sum(axis=1) / self.bandwidth ** 2) * self.keep + 1e-12 * self.keep
         return w / w.sum()
 
