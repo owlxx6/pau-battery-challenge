@@ -1,0 +1,46 @@
+PRE-REGISTRATION: power_law v2 (written 2026-12-04, before the variant or the cross-validation was run)
+
+What was known when this was written: the code of power_law and its v1 / v2 scores (5.1215 / 4.2862) only.
+Nothing below is tuned on v1, v2, the cross-validation or the leave-one-domain-out results. One variant, fixed here.
+
+0. Premise checked in the code: the prior of power_law is NOT shared. PriorTable already weights the training cells' (log b, c)
+   with a Gaussian kernel over 8 stress descriptors (bandwidth tuned inside the training set). What it cannot do is extrapolate:
+   far from every training cell the kernel mass vanishes and the prior falls back to a near-global mean. The variant adds a
+   parametric dependence on stress for that case, and keeps the kernel where training cells are close.
+
+1. THE VARIANT, power_law_v2 = A + B
+   A. Stress-conditioned prior mean, ridge plus gate
+      - Causal stress features at the origin (history rows 0..origin only):
+          t_mean, duration-weighted mean over the history rows with a positive finite duration;
+          log1p(hot_hours_cumulative / max(EFC, 1)); log1p(high_soc_hours_cumulative / max(EFC, 1));
+          log1p(high_c_rate_hours_cumulative / max(EFC, 1)).
+      - Ridge: z = clip((x - mean_train) / std_train, -3, 3); theta(z) = a + B' z with theta = (log b, c).
+        Fitted on the training cells with at least 5 check-ups, on pairs (descriptor at a prefix, full-life theta of the cell),
+        prefixes of 33, 65, 129, 257, 513, 1025, 2049, 4097 rows and the whole history; every cell weighs 1 in total.
+        Ridge penalty lambda in {0.1, 1, 10} (cell-weight units), chosen by leave-one-cell-out error inside the training set.
+      - Gate: M = sum over training cells of exp(-d^2 / (2 bw^2)), the unnormalised mass of the existing 8-descriptor stress kernel;
+        rho = M / (0.1 + M). Prior mean = rho * kernel mean + (1 - rho) * ridge(z). Prior covariance = rho * kernel covariance +
+        (1 - rho) * covariance of the leave-one-cell-out ridge residuals. Near training twins the model is the current one;
+        far from them the prior is a function of stress, not of the nearest cell.
+   B. Recent-weighted fit and capped exponent
+      - Check-up weights in the likelihood: 3 for the last 3 check-ups, 1 for the others (the exponent can rise when the
+        recent check-ups accelerate). Exponent cap c <= 1.5 (c >= 0.05 unchanged).
+      - Unchanged: anchored decay (non-decreasing), output non-increasing, clipped to [0, 100], capped at the last check-up.
+   Hyperparameters (strength, noise scale, kernel bandwidth, ridge lambda) are chosen automatically inside each training set,
+   exactly like power_law's: leave-one-cell-out replay at stride 16, strength in {0.03, 0.1, 0.3, 1.0} x noise scale in {1, 4, 16}
+   at bandwidth 1.0, then bandwidth in {0.5, 2, 4}. The baseline power_law uses its existing procedure, unchanged.
+   Diagnostics only, never used for the decision: A_only (no recent weights, c cap 3) and B_only (gate rho = 1: the current prior).
+
+2. EVALUATION (the organizers' evaluate_future_soh.py, macro-cell MAE of the held-out cells, models fitted on the other cells only)
+   - 5-fold whole-cell cross-validation, stratified by domain, seeds 0, 1, 2: 15 scores per model. Per seed and per domain (domains
+     in sorted order), the cell ids are sorted, permuted with numpy default_rng(seed), and the i-th permuted cell goes to fold i mod 5.
+   - Leave-one-domain-out: 3 folds (b346, e304, d18b held out in turn).
+   - The existing v1 and v2 splits (weights fitted on each split's training cells).
+
+3. DECISION RULE. power_law_v2 is accepted only if ALL of these hold; otherwise power_law v1 is kept and the result is
+   reported as a negative result:
+   (1) cross-validation: mean over the 15 folds of (power_law MAE - power_law_v2 MAE) >= 0.2 points;
+   (2) cross-validation: power_law_v2 strictly lower on at least 8 of the 15 folds;
+   (3) leave-one-domain-out: power_law_v2 strictly lower on each of the 3 domains (so also on average);
+   (4) v1: MAE below 5.1215; v2: MAE not above 4.2862.
+   No change to the variant, the folds, the seeds or the rule after the results are seen.
