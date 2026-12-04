@@ -63,7 +63,7 @@ Commands run from the repo root. Windows: .venv\Scripts\python ...   macOS/Linux
      python -m src.forecast.validation --data data/raw/daher/train.parquet --schema data/raw/daher/kit/schema.json --out data/valid
      python -m src.forecast.build --data data/raw/daher/train.parquet --kit data/raw/daher/kit      (weights per split, minutes)
      python -m src.forecast.score results/forecast/submissions/power_law      (organizers' scorer on v1 and v2, one or more folders)
-     python -m src.forecast.package --candidate power_law --out submissions_final/power_law      (the folder to hand in, weights on all cells)
+     python -m src.forecast.package --candidate power_law --out submissions_final/power_law      (the folder to hand in: submission.py with all the code, weights.json fitted on all cells, requirements.txt; also --candidate hybrid)
      python -m src.forecast.server_check submissions_final/power_law      (fresh venv, pip --only-binary=:all:, organizers' scorer)
    Hybrid / out-of-domain findings: src/forecast/domain_transfer.txt
    Predictions on test cells (one experiment per target), writes results/predictions_<run_id>.csv
