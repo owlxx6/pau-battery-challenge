@@ -13,9 +13,9 @@ Commands run from the repo root. Windows: .venv\Scripts\python ...   macOS/Linux
    lines once, right after cloning, otherwise the first run creates results/, the tree is "dirty"
    and src.run refuses the next run. Pick the command for your shell:
      PowerShell:
-       Add-Content .git/info/exclude ".venv/", "__pycache__/", "*.pyc", "data/", "results/", "submissions_final/", "models/", "logs/", "figures/", "notebooks/", "*.ipynb", ".ipynb_checkpoints/", "*.md", "README*", "notes*", "NOTES*", "*.log", "emissions*.csv", ".codecarbon.config", ".streamlit/"
+       Add-Content .git/info/exclude ".venv/", "__pycache__/", "*.pyc", "data/", "results/", "submissions_final/", "models/", "logs/", "figures/", "notebooks/", "*.ipynb", ".ipynb_checkpoints/", "*.md", "README*", "notes*", "NOTES*", "*.log", "emissions*.csv", ".codecarbon.config", ".streamlit/", "reports/"
      bash / zsh:
-       printf '%s\n' '.venv/' '__pycache__/' '*.pyc' 'data/' 'results/' 'submissions_final/' 'models/' 'logs/' 'figures/' 'notebooks/' '*.ipynb' '.ipynb_checkpoints/' '*.md' 'README*' 'notes*' 'NOTES*' '*.log' 'emissions*.csv' '.codecarbon.config' '.streamlit/' >> .git/info/exclude
+       printf '%s\n' '.venv/' '__pycache__/' '*.pyc' 'data/' 'results/' 'submissions_final/' 'models/' 'logs/' 'figures/' 'notebooks/' '*.ipynb' '.ipynb_checkpoints/' '*.md' 'README*' 'notes*' 'NOTES*' '*.log' 'emissions*.csv' '.codecarbon.config' '.streamlit/' 'reports/' >> .git/info/exclude
    Check: after any run, git status --porcelain prints nothing.
 
 2. DATA CONFIG (once per dataset)
