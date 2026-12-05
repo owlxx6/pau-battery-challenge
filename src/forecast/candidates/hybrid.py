@@ -1,6 +1,7 @@
 """Use residual_ml until enough history is available to route the cell once."""
 from pathlib import Path
 from typing import Protocol
+import warnings
 
 import numpy as np
 
@@ -50,6 +51,8 @@ class Model:
 def load_model() -> Model:
     weights = load_json(Path(__file__).resolve().parent / "weights.json")
     detector = OODAdapter(weights["ood"]) if "ood" in weights else None
+    if detector is None:
+        warnings.warn("Hybrid weights have no OOD detector. Using power_law.", RuntimeWarning, stacklevel=2)
     return Model(weights, detector)
 
 
@@ -63,6 +66,7 @@ def predict(model: Model, history_df, target_efc) -> np.ndarray:
         except Exception as error:
             model.out_of_domain = True
             model.detector_error = f"{type(error).__name__}: {error}"
+            warnings.warn(f"Hybrid detector failed. Using power_law. {model.detector_error}", RuntimeWarning, stacklevel=2)
     if model.out_of_domain:
         prediction = power_law.predict(model.residual.base, history_df, target_efc)
     else:

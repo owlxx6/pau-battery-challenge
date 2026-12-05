@@ -216,6 +216,16 @@ class PackagedFolderTest(unittest.TestCase):
         self.assertIsNone(fresh.detector_error)
 
     # ---- awkward inputs
+    def test_packaged_detector_fallback_reports_its_cause(self):
+        from unittest.mock import Mock
+        module, original = self.loaded["hybrid"]
+        model = copy.deepcopy(original)
+        model.detector = Mock()
+        model.detector.is_out_of_domain.side_effect = ValueError("invalid calibration")
+        with self.assertWarnsRegex(RuntimeWarning, "invalid calibration"):
+            module.predict(model, self.frame[FEATURES].iloc[:33], np.array([100.]))
+        self.assertTrue(model.out_of_domain)
+
     def test_private_values_are_never_converted_to_numbers(self):
         class Private:
             def __float__(self):
