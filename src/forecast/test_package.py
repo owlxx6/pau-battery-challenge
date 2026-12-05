@@ -113,7 +113,7 @@ class BundleTest(unittest.TestCase):
 
     def test_modules_are_inlined_dependencies_first_and_no_import_of_ours_remains(self) -> None:
         order = package.inlined_order("hybrid")
-        self.assertEqual(set(order), {"common", "ood", "power_law", "residual_ml"})
+        self.assertEqual(set(order), {"common", "ood", "ood_stress", "power_law", "residual_ml"})
         self.assertLess(order.index("common"), order.index("power_law"))
         self.assertLess(order.index("power_law"), order.index("residual_ml"))
         for name in CANDIDATES:
