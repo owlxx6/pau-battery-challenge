@@ -147,27 +147,44 @@ Le gagnant est déterminé sur l’erreur moyenne de chaque cellule. Les égalit
 
 La loi de puissance gagne sur 27 cellules en CV contre 89 pour l’hybride. En LODO elle gagne sur 9 cellules, l’hybride sur 7 et les 100 cellules b346 sont à égalité. L’horizon et le nombre de CU séparent partiellement les gagnants LODO, mais le signal disparaît en CV. La distance OOD varie en sens opposé entre d18b et e304. Ces résultats ne valident aucune variable pour fixer le poids du résidu. La PR #24 avait déjà expliqué la MAE v2 de 4,4115 par une cellule e304 au stress familier conservée sur residual_ml (+0,150). Ses oracles historiques sont 3,957 par cellule et 4,2613 par domaine. Aucun de ces résultats officiels n’entre dans les tableaux hors pli.
 
-### Détail des scores et temps par pli
+### Diagnostic aux origines de prévision
 
-| Pli | Entraînement | Validation | Paires | MAE PL | MAE hybride | s PL | s hybride |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| lodo_b346 | 16 | 100 | 1669562 | 11.8840 | 11.8840 | 21.08 | 50.84 |
-| lodo_d18b | 110 | 6 | 33402 | 8.6461 | 8.6087 | 0.78 | 1.07 |
-| lodo_e304 | 106 | 10 | 175292 | 5.4480 | 5.5780 | 2.12 | 2.22 |
-| cv_s0_f0 | 92 | 24 | 709342 | 5.6758 | 3.8688 | 9.35 | 17.47 |
-| cv_s0_f1 | 93 | 23 | 397950 | 3.7533 | 3.1170 | 7.49 | 12.23 |
-| cv_s0_f2 | 93 | 23 | 200480 | 5.0257 | 4.1964 | 4.03 | 6.90 |
-| cv_s0_f3 | 93 | 23 | 292074 | 5.1096 | 4.0583 | 6.34 | 9.99 |
-| cv_s0_f4 | 93 | 23 | 278410 | 4.4219 | 3.3868 | 6.62 | 9.81 |
-| cv_s1_f0 | 92 | 24 | 260252 | 4.0039 | 3.0602 | 7.96 | 11.07 |
-| cv_s1_f1 | 93 | 23 | 501433 | 4.8779 | 3.5106 | 5.51 | 11.45 |
-| cv_s1_f2 | 93 | 23 | 381201 | 4.1555 | 3.3544 | 4.48 | 8.12 |
-| cv_s1_f3 | 93 | 23 | 295488 | 4.8797 | 3.6339 | 3.65 | 6.50 |
-| cv_s1_f4 | 93 | 23 | 439882 | 5.7980 | 4.3667 | 5.26 | 11.21 |
-| cv_s2_f0 | 92 | 24 | 323610 | 4.0959 | 3.1961 | 4.66 | 9.01 |
-| cv_s2_f1 | 93 | 23 | 445792 | 5.2812 | 3.4234 | 5.22 | 10.58 |
-| cv_s2_f2 | 93 | 23 | 505237 | 4.3408 | 3.1471 | 5.81 | 11.14 |
-| cv_s2_f3 | 93 | 23 | 423692 | 4.5062 | 4.2318 | 4.38 | 7.72 |
-| cv_s2_f4 | 93 | 23 | 179925 | 5.9032 | 4.1559 | 2.12 | 3.43 |
+Le seuil du détecteur provient de l’entraînement de chaque pli. Une cellule peut contribuer à plusieurs lignes, car le stress évolue avec son historique. La distance est recalculée à chaque origine pour ce diagnostic. Le modèle hybride historique fige sa décision après les 33 premières lignes.
+
+| Classe d’origines | Cellules CV | CV PL | CV hybride | Cellules LODO | LODO PL | LODO hybride |
+| --- | --- | --- | --- | --- | --- | --- |
+| <33 lignes | 116 | 6.126 | 5.030 | 116 | 11.792 | 11.919 |
+| au-delà du seuil | 11 | 7.321 | 7.244 | 26 | 12.718 | 12.709 |
+| dans le seuil | 113 | 4.790 | 3.445 | 93 | 10.699 | 10.687 |
+| exposant identique | 3 | 14.218 | 13.199 | 6 | 9.654 | 9.560 |
+| exposant modifié | 116 | 4.793 | 3.574 | 116 | 11.160 | 11.196 |
+| sans précédent | 116 | 9.077 | 8.104 | 116 | 10.148 | 10.193 |
+
+Au-delà du seuil appris, l’hybride gagne 0,077 point en CV et 0,009 en LODO. Ces écarts portent respectivement sur 11 et 26 cellules. Ils ne justifient pas de choisir le poids du résidu à partir de cette seule distance.
+
+### Détail des scores et ressources par pli
+
+Les temps viennent du scorer de référence lors du premier passage. La mémoire a été relevée sur un passage supplémentaire du worker corrigé, avec contrôle d’égalité de chaque MAE.
+
+| Pli | Entraînement | Validation | Paires | MAE PL | MAE hybride | s PL | s hybride | Mio PL | Mio hybride |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| lodo_b346 | 16 | 100 | 1669562 | 11.8840 | 11.8840 | 21.08 | 50.84 | 161.4 | 161.6 |
+| lodo_d18b | 110 | 6 | 33402 | 8.6461 | 8.6087 | 0.78 | 1.07 | 95.9 | 95.5 |
+| lodo_e304 | 106 | 10 | 175292 | 5.4480 | 5.5780 | 2.12 | 2.22 | 91.7 | 103.0 |
+| cv_s0_f0 | 92 | 24 | 709342 | 5.6758 | 3.8688 | 9.35 | 17.47 | 116.9 | 116.8 |
+| cv_s0_f1 | 93 | 23 | 397950 | 3.7533 | 3.1170 | 7.49 | 12.23 | 98.4 | 112.4 |
+| cv_s0_f2 | 93 | 23 | 200480 | 5.0257 | 4.1964 | 4.03 | 6.90 | 104.5 | 104.4 |
+| cv_s0_f3 | 93 | 23 | 292074 | 5.1096 | 4.0583 | 6.34 | 9.99 | 108.1 | 108.2 |
+| cv_s0_f4 | 93 | 23 | 278410 | 4.4219 | 3.3868 | 6.62 | 9.81 | 108.3 | 108.7 |
+| cv_s1_f0 | 92 | 24 | 260252 | 4.0039 | 3.0602 | 7.96 | 11.07 | 85.0 | 108.6 |
+| cv_s1_f1 | 93 | 23 | 501433 | 4.8779 | 3.5106 | 5.51 | 11.45 | 113.9 | 113.8 |
+| cv_s1_f2 | 93 | 23 | 381201 | 4.1555 | 3.3544 | 4.48 | 8.12 | 111.7 | 111.8 |
+| cv_s1_f3 | 93 | 23 | 295488 | 4.8797 | 3.6339 | 3.65 | 6.50 | 85.8 | 107.4 |
+| cv_s1_f4 | 93 | 23 | 439882 | 5.7980 | 4.3667 | 5.26 | 11.21 | 85.1 | 112.2 |
+| cv_s2_f0 | 92 | 24 | 323610 | 4.0959 | 3.1961 | 4.66 | 9.01 | 111.8 | 112.0 |
+| cv_s2_f1 | 93 | 23 | 445792 | 5.2812 | 3.4234 | 5.22 | 10.58 | 113.5 | 112.9 |
+| cv_s2_f2 | 93 | 23 | 505237 | 4.3408 | 3.1471 | 5.81 | 11.14 | 85.4 | 114.0 |
+| cv_s2_f3 | 93 | 23 | 423692 | 4.5062 | 4.2318 | 4.38 | 7.72 | 112.3 | 87.0 |
+| cv_s2_f4 | 93 | 23 | 179925 | 5.9032 | 4.1559 | 2.12 | 3.43 | 83.9 | 102.8 |
 
 Arrêt au diagnostic de phase 3.5. Le passage au préenregistrement de la phase 4 nécessite l’accord du responsable.
