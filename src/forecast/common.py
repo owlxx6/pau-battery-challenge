@@ -176,13 +176,19 @@ class PriorTable:
         self.bandwidth = float(data["bandwidth"])
         self.floor = float(data.get("covariance_floor", 0.1))
         self.keep = np.ones(len(self.x), bool)                  # training only: leave a cell out of its own prior
+        # optional weight of every row in the kernel (external cells counted less); absent = every row counts 1, the original numbers
+        self.row_weight = np.asarray(data["row_weight"], float) if "row_weight" in data else None
         self._z = (self.x - self.center) / self.scale
-        self.global_cov = np.cov(self.theta.T) + 1e-9 * np.eye(2)
+        if self.row_weight is None:
+            self.global_cov = np.cov(self.theta.T) + 1e-9 * np.eye(2)
+        else:
+            self.global_cov = np.cov(self.theta.T, aweights=self.row_weight) + 1e-9 * np.eye(2)
 
     def weights(self, descriptor) -> np.ndarray:
         z = (np.asarray(descriptor, float) - self.center) / self.scale
         z = np.where(np.isfinite(z), z, 0.0)  # a missing component counts as an average one (the training mean): no NaN weights
-        w = np.exp(-0.5 * ((self._z - z) ** 2).sum(axis=1) / self.bandwidth ** 2) * self.keep + 1e-12 * self.keep
+        k = self.keep if self.row_weight is None else self.keep * self.row_weight
+        w = np.exp(-0.5 * ((self._z - z) ** 2).sum(axis=1) / self.bandwidth ** 2) * k + 1e-12 * k
         return w / w.sum()
 
     def theta_prior(self, descriptor, w=None) -> tuple[np.ndarray, np.ndarray]:
