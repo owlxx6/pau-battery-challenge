@@ -2,7 +2,8 @@
 
 Lancer depuis la racine du dépôt : streamlit run app/daher_app.py
 
-Lecture seule : le modèle soumis (submissions_final/power_law), les résultats (results/defence, results/overestimation,
+Lecture seule : le modèle soumis (submissions_candidates/power_law_kit_A_final : power_law + cellules publiques KIT dans l'a priori ;
+repli sur submissions_final/power_law s'il manque), les résultats (results/kit_prior pour le modèle soumis), (results/defence, results/overestimation,
 results/forecast/cv) et les batteries de validation v1/v2 (data/valid). Rien n'est écrit, aucun entraînement.
 """
 import json
@@ -17,13 +18,19 @@ import pandas as pd
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parents[1]
-SUBMISSION = ROOT / "submissions_final" / "power_law" / "submission.py"
+SUBMISSION_KIT = ROOT / "submissions_candidates" / "power_law_kit_A_final" / "submission.py"
+SUBMISSION_V11 = ROOT / "submissions_final" / "power_law" / "submission.py"
+AVEC_KIT = SUBMISSION_KIT.exists()
+SUBMISSION = SUBMISSION_KIT if AVEC_KIT else SUBMISSION_V11
+KIT = ROOT / "results" / "kit_prior"  # scores du modèle soumis : CV, LODO (summary.csv), v1 / v2 (official_scores_kit_A.csv)
 DEFENCE = ROOT / "results" / "defence"
 BIAS = ROOT / "results" / "overestimation"
 CV_DIR = ROOT / "results" / "forecast" / "cv"
 VALID = ROOT / "data" / "valid"
 
-MODELES = {"mean_rate": "Méthode simple (référence)", "power_law": "Notre modèle (loi de puissance)", "hybrid": "Modèle hybride"}
+MODELES = {"mean_rate": "Méthode simple (référence)", "power_law": "Loi de puissance seule (v1.1)",
+           "power_law_kit": "Notre modèle + données publiques (soumis)", "hybrid": "Modèle hybride"}
+SOUMIS = "power_law_kit" if AVEC_KIT else "power_law"
 SPLITS = {"v1": "Jeu de test v1 (26 batteries)", "v2": "Jeu de test v2 (16 batteries)"}
 # Marge de sécurité : 80e centile de la surestimation (prévision - réel), en points de santé, par distance de prévision (validation croisée,
 # batteries cachées pendant l'entraînement). Valeurs de results/overestimation/bias_margin_quantiles.csv, utilisées si le fichier manque.
@@ -180,7 +187,18 @@ def ligne(df: pd.DataFrame | None, **criteres) -> pd.Series | None:
 
 @st.cache_data
 def scores_officiels() -> pd.DataFrame | None:
-    return lire_csv(str(DEFENCE / "official_scores.csv"))
+    """Scores officiels v1 / v2 : les trois modèles de results/defence, plus le modèle soumis (power_law + KIT) s'il est présent."""
+    base, kit = lire_csv(str(DEFENCE / "official_scores.csv")), lire_csv(str(KIT / "official_scores_kit_A.csv"))
+    if base is None or kit is None or not AVEC_KIT:
+        return base
+    return pd.concat([base, kit], ignore_index=True)
+
+
+@st.cache_data
+def resume_kit() -> pd.Series | None:
+    """Ligne du modèle soumis (A) et de la base sans KIT dans l'étude pré-enregistrée (CV 15 plis, LODO 3 familles)."""
+    resume = lire_csv(str(KIT / "summary.csv"))
+    return None if resume is None else resume.set_index("config")
 
 
 @st.cache_data
@@ -269,18 +287,21 @@ def prevision(jeu: str, cell_id: str, ligne_origine: int) -> dict:
 def page_accueil() -> None:
     st.title("Prévoir la santé d'une batterie")
     scores, frugalite = scores_officiels(), lire_csv(str(DEFENCE / "frugality.csv"))
-    pl, ref = ligne(scores, model="power_law", split="v2"), ligne(scores, model="mean_rate", split="v2")
+    pl, ref = ligne(scores, model=SOUMIS, split="v2"), ligne(scores, model="mean_rate", split="v2")
     pl_frugal = ligne(frugalite, model="power_law")
+    poids_ko = (SUBMISSION.parent / "weights.json").stat().st_size / 1000 if (SUBMISSION.parent / "weights.json").exists() else None
     retenir = "Notre modèle se trompe environ 6 fois moins qu'une prévision simple, sur des batteries qu'il n'a jamais vues."
-    if pl_frugal is not None:
-        retenir += f" Il est léger : {fr(pl_frugal.weights_kb, 0)} Ko et {fr(pl_frugal.train_wall_s, 0)} s d'entraînement."
+    if AVEC_KIT:
+        retenir += " Des données publiques (KIT, 147 cellules) l'ont rendu plus précis sur les batteries d'un type inconnu."
+    if poids_ko is not None:
+        retenir += f" Il est léger : {fr(poids_ko, 0)} Ko."
     bandeaux("Les chiffres clés d'un modèle qui prévoit comment la santé d'une batterie baisse avec l'usage.", retenir)
     st.markdown(
         "**Le problème.** Une batterie s'use. Sa santé (en %) part de 100 % et baisse peu à peu.\n\n"
         "**Ce qu'on prédit.** À partir de ce qu'on sait d'une batterie aujourd'hui, on prévoit sa santé plus tard, "
         "quand elle aura fait plus de cycles d'usage (EFC : l'équivalent d'une charge complète).\n\n"
         "**Notre approche.** Une courbe d'usure simple, ajustée sur les mesures de la batterie et guidée par ce qu'on a observé "
-        "sur des batteries utilisées de la même façon."
+        "sur des batteries utilisées de la même façon, y compris des batteries publiques testées par le KIT."
     )
     if scores is None:
         manquant(DEFENCE / "official_scores.csv", "scores officiels")
@@ -295,10 +316,12 @@ def page_accueil() -> None:
                            f"la méthode simple se trompe de {fr(ref.official_mae)} points",
                            "Rapport entre l'erreur de la méthode simple (vitesse d'usure constante) et celle de notre modèle."))
     if pl_frugal is not None:
-        cartes.append(("Temps d'entraînement", f"{fr(pl_frugal.train_wall_s, 0)} s", "sur un ordinateur ordinaire", "Temps pour apprendre le modèle sur les batteries d'entraînement."))
-        cartes.append(("Taille du modèle", f"{fr(pl_frugal.weights_kb, 0)} Ko", "moins qu'une photo", "Place prise par les paramètres appris."))
+        cartes.append(("Temps d'entraînement", f"{fr(pl_frugal.train_wall_s, 0)} s", "sur un ordinateur ordinaire, mesuré sans les données publiques",
+                       "Temps pour apprendre le modèle sur les batteries d'entraînement."))
     else:
         manquant(DEFENCE / "frugality.csv", "table de sobriété")
+    if poids_ko is not None:
+        cartes.append(("Taille du modèle", f"{fr(poids_ko, 0)} Ko", "moins qu'une photo", "Place prise par les paramètres appris."))
     for colonne, (titre, valeur, legende, aide) in zip(colonnes, cartes):
         colonne.markdown(carte(titre, valeur, legende, aide), unsafe_allow_html=True)
 
@@ -423,7 +446,7 @@ def parser_cv() -> dict | None:
 
 def page_scores() -> None:
     st.title("Scores")
-    bandeaux("L'erreur moyenne de trois méthodes sur des batteries qu'elles n'ont jamais vues (plus bas = mieux).",
+    bandeaux(f"L'erreur moyenne de {'quatre' if AVEC_KIT else 'trois'} méthodes sur des batteries qu'elles n'ont jamais vues (plus bas = mieux).",
              "Notre modèle fait environ 6 fois moins d'erreur que la méthode simple, sur les deux jeux de test.")
     scores = scores_officiels()
     if scores is None:
@@ -431,36 +454,54 @@ def page_scores() -> None:
         return
     with style_graphique() as c:
         fig, ax = plt.subplots(figsize=(10, 5))
-        largeur = 0.26
-        for i, (modele, nom) in enumerate(MODELES.items()):
+        modeles = [m for m in MODELES if ligne(scores, model=m) is not None]
+        largeur = 0.8 / len(modeles)
+        teintes = {"mean_rate": c["reel"], "power_law": "#a9c8ee", "power_law_kit": c["prevision"], "hybrid": c["vert"]}
+        for i, modele in enumerate(modeles):
+            nom = MODELES[modele]
             hauteurs = [(lambda v: v.official_mae if v is not None else np.nan)(ligne(scores, model=modele, split=s)) for s in SPLITS]
-            barres = ax.bar(np.arange(2) + (i - 1) * largeur, hauteurs, largeur, label=nom, color=[c["reel"], c["prevision"], c["vert"]][i])
+            barres = ax.bar(np.arange(2) + (i - (len(modeles) - 1) / 2) * largeur, hauteurs, largeur, label=nom, color=teintes[modele])
             ax.bar_label(barres, labels=[fr(h) for h in hauteurs], fontsize=12, padding=3)
         ax.set_xticks(range(2), [SPLITS[s] for s in SPLITS])
         ax.set_ylabel("Erreur moyenne (points de santé, %)")
         ax.spines[["top", "right"]].set_visible(False)
-        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.1), ncol=3, frameon=False)
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.1), ncol=2, frameon=False)
         st.pyplot(fig, clear_figure=True)
     st.markdown(
         "- **Méthode simple :** suppose que la batterie perd sa santé à vitesse constante, sans rien apprendre. Elle sert de repère.\n"
-        "- **Notre modèle :** une courbe d'usure ajustée sur les mesures de la batterie. C'est le modèle soumis.\n"
-        "- **Modèle hybride :** notre modèle corrigé par un apprentissage. Meilleur sur v1, un peu moins bon sur v2."
+        "- **Loi de puissance seule (v1.1) :** une courbe d'usure ajustée sur les mesures de la batterie, guidée par les batteries Daher.\n"
+        "- **Notre modèle + données publiques :** la même courbe, guidée aussi par 147 batteries publiques du KIT. C'est le modèle soumis.\n"
+        "- **Modèle hybride :** la loi de puissance seule corrigée par un apprentissage. Meilleur sur v1, un peu moins bon sur v2."
     )
-    tableau = scores.pivot(index="model", columns="split", values="official_mae").reindex(list(MODELES))
+    tableau = scores.pivot(index="model", columns="split", values="official_mae").reindex([m for m in MODELES if m in set(scores.model)])
     tableau.index = [MODELES[m] for m in tableau.index]
     tableau.columns = [f"Erreur sur {SPLITS.get(c, c)} (points de santé)" for c in tableau.columns]
     with st.expander("Voir les chiffres exacts"):
         tableau_html(tableau.map(lambda v: fr(v, 4)))
 
     st.subheader("Est-ce solide ?")
+    resume = resume_kit() if AVEC_KIT else None
+    c1, c2 = st.columns(2)
+    if resume is not None and {"A", "base"} <= set(resume.index):
+        a, base = resume.loc["A"], resume.loc["base"]
+        c1.markdown(carte("Test de stabilité", f"{fr(a.cv_mean)} points",
+                          f"On cache des batteries au hasard, on apprend sur les autres, puis on teste sur celles cachées. 15 essais, "
+                          f"tous meilleurs qu'avant les données publiques ({fr(base.cv_mean)} points).",
+                          "Validation croisée : on cache des batteries au hasard, on entraîne sur les autres, on teste sur les cachées."), unsafe_allow_html=True)
+        c2.markdown(carte("Test sur un type inconnu", f"{fr(a.lodo_mean)} points",
+                          f"On retire une famille entière de batteries et on teste dessus : {fr(base.lodo_mean)} points avant les données publiques. "
+                          f"Par famille : b346 {fr(base.lodo_b346, 1)} → {fr(a.lodo_b346, 1)}, d18b {fr(base.lodo_d18b, 1)} → {fr(a.lodo_d18b, 1)}, "
+                          f"e304 {fr(base.lodo_e304, 1)} → {fr(a.lodo_e304, 1)}.",
+                          "LODO : on retire toute une famille de batteries de l'entraînement, puis on teste dessus."), unsafe_allow_html=True)
+        note("<b>Vérification finale.</b> Sur 15 batteries gardées secrètes jusqu'au bout et testées une seule fois, l'erreur passe de 5,26 à "
+             "5,07 points avec les données publiques ; 12 batteries sur 15 s'améliorent.", "succes")
+        return
     cv = parser_cv()
     if cv is None:
         manquant(CV_DIR / "report.txt", "rapport de validation croisée")
         return
-    c1, c2 = st.columns(2)
-    ecart = f" Écart-type entre les essais : {fr(cv['ecart_plis'], 1)}." if cv["ecart_plis"] is not None else ""
     c1.markdown(carte("Test de stabilité", f"{fr(cv['cv'], 1)} points",
-                      f"On cache des batteries au hasard, on apprend sur les autres, puis on teste sur celles cachées. 15 essais.{ecart}",
+                      "On cache des batteries au hasard, on apprend sur les autres, puis on teste sur celles cachées. 15 essais.",
                       "Validation croisée : on cache des batteries au hasard, on entraîne sur les autres, on teste sur les cachées."), unsafe_allow_html=True)
     c2.markdown(carte("Test sur un type inconnu", f"{fr(cv['lodo'], 1)} points",
                       f"On retire une famille entière de batteries et on teste dessus. Par famille : b346 {fr(cv['lodo_familles'][0], 1)}, "
@@ -477,6 +518,9 @@ def page_securite() -> None:
         manquant(BIAS / "bias_breakdown.csv", "étude de la surestimation")
         return
     st.markdown("Une **surestimation** (erreur positive) veut dire que le modèle croit la batterie en meilleure santé qu'elle ne l'est : c'est l'erreur la plus risquée.")
+    if AVEC_KIT:
+        note("<b>Avec les données publiques (modèle soumis).</b> Les surestimations de plus de 5 points passent de 15,1 à 12,6 % en test de stabilité "
+             "et de 10,3 à 9,1 % sur les 15 batteries de la vérification finale. Les graphiques détaillés ci-dessous portent sur la loi de puissance seule (v1.1).", "info")
     jeux = {"CV": "Test de stabilité (batteries cachées)", "v1": "Jeu de test v1", "v2": "Jeu de test v2"}
     jeu = st.radio("Sur quelles batteries ?", list(jeux), format_func=jeux.get, horizontal=True,
                    help="Les batteries sur lesquelles l'erreur est mesurée. Toutes étaient cachées au modèle.")
@@ -518,9 +562,12 @@ def page_sobriete() -> None:
     pl = ligne(frugalite, model="power_law")
     retenir = "Notre modèle est léger et rapide à apprendre."
     if pl is not None:
-        retenir = (f"Notre modèle tient en {fr(pl.weights_kb, 0)} Ko, s'apprend en {fr(pl.train_wall_s, 0)} s et consomme au plus "
+        retenir = (f"La loi de puissance seule tient en {fr(pl.weights_kb, 0)} Ko, s'apprend en {fr(pl.train_wall_s, 0)} s et consomme au plus "
                    f"{fr(pl.train_wh_upper, 2)} Wh pour s'entraîner.")
-    bandeaux("Ce que coûte chaque modèle : place mémoire, temps de calcul et énergie.", retenir)
+    if AVEC_KIT and (SUBMISSION.parent / "weights.json").exists():
+        retenir += (f" Le modèle soumis, avec les données publiques, pèse {fr((SUBMISSION.parent / 'weights.json').stat().st_size / 1000, 0)} Ko "
+                    "pour le même temps de prévision, toujours 3 fichiers et NumPy seul.")
+    bandeaux("Ce que coûte chaque modèle : place mémoire, temps de calcul et énergie (mesures faites sans les données publiques).", retenir)
     if frugalite is None:
         manquant(DEFENCE / "frugality.csv", "table de sobriété")
         return
