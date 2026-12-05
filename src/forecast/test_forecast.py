@@ -334,6 +334,33 @@ class PriorAndExportTest(unittest.TestCase):
         model = HistGradientBoostingRegressor(loss="absolute_error", max_iter=25, max_leaf_nodes=8, early_stopping=False, random_state=0).fit(X, y)
         np.testing.assert_allclose(ensemble_predict(fitting.export_trees(model), X), model.predict(X), atol=1e-9)
 
+    def test_vectorised_trees_are_bit_identical_to_a_loop_over_trees(self) -> None:
+        """ensemble_predict walks all trees at once (speed); its output must equal, bit for bit, one tree after the other."""
+        def one_tree_at_a_time(ensemble: dict, features: np.ndarray) -> np.ndarray:
+            out, rows = np.full(len(features), float(ensemble["init"])), np.arange(len(features))
+            for tree in ensemble["trees"]:
+                left, right = np.asarray(tree["left"]), np.asarray(tree["right"])
+                feature, threshold, value = np.asarray(tree["feature"]), np.asarray(tree["threshold"]), np.asarray(tree["value"])
+                node = np.zeros(len(features), dtype=int)
+                for _ in range(int(tree["depth"])):
+                    leaf = left[node] < 0
+                    go_left = features[rows, np.where(leaf, 0, feature[node])] <= threshold[node]
+                    node = np.where(leaf, node, np.where(go_left, left[node], right[node]))
+                out += float(ensemble["learning_rate"]) * value[node]
+            return out
+
+        from sklearn.ensemble import HistGradientBoostingRegressor
+        rng = np.random.default_rng(1)
+        X = rng.normal(size=(800, 6))
+        y = np.sin(3 * X[:, 0]) + X[:, 1] * X[:, 2] + rng.normal(0, 0.1, 800)
+        model = HistGradientBoostingRegressor(loss="absolute_error", max_iter=60, max_leaf_nodes=15, learning_rate=0.08,
+                                              early_stopping=False, random_state=0).fit(X, y)
+        exported = fitting.export_trees(model)
+        query = np.vstack([rng.normal(size=(300, 6)), X[:50], np.full((1, 6), np.nan)])  # training values sit on thresholds; NaN goes right
+        for features in (query, query[:1], query[:0]):
+            np.testing.assert_array_equal(ensemble_predict(exported, features), one_tree_at_a_time(exported, features))
+        self.assertEqual(ensemble_predict({"init": 1.5, "learning_rate": 1.0, "trees": []}, query[:3]).tolist(), [1.5] * 3)
+
     def test_make_monotone(self) -> None:
         out = make_monotone(np.array([30.0, 10.0, 20.0]), np.array([80.0, 90.0, 95.0]))  # at t=20 the value rises above t=10
         np.testing.assert_allclose(out, [80.0, 90.0, 90.0])
@@ -389,7 +416,7 @@ class BuildTest(unittest.TestCase):
 
 class ShippedCodeTest(unittest.TestCase):
     def test_submission_code_imports_numpy_and_its_own_modules_only(self) -> None:
-        allowed = {"json", "pathlib", "numpy", "common", "power_law", "src"}  # 'src' only inside the repo-package fallback
+        allowed = {"json", "math", "pathlib", "numpy", "common", "power_law", "src"}  # 'src' only inside the repo-package fallback
         root = Path(__file__).resolve().parent
         for relative in SHIPPED:
             tree = ast.parse((root / relative).read_text(encoding="utf-8"))
