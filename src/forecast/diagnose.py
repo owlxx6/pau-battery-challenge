@@ -100,7 +100,7 @@ def main() -> None:
     parser.add_argument("--data", type=Path, default=Path("data/raw/daher/train.parquet"))
     args = parser.parse_args()
     train = pd.read_parquet(args.data)
-    cells = protocol.cells_from_frame(train)
+    cells = protocol.cells_from_frame(train.loc[~train.cell_id.isin(cv.build.lockbox_cell_ids())])
     results = cv.load_results(args.cv)[CANDIDATE]
     knee = knee_flags(cells)
     lines = [f"Diagnosis of {CANDIDATE} (macro-cell MAE in SoH points)", f"knee cells among the {len(knee)} cells: {int(knee.sum())}", ""]
