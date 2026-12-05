@@ -13,6 +13,20 @@ from src.forecast import cv, score, validation
 
 
 class FixedValidationTest(unittest.TestCase):
+    def test_stress_study_filters_before_fitting_the_physics_and_residual(self):
+        from src.forecast import build
+        frames = {"safe": object(), "reserved": object()}
+        with (
+            patch.object(build, "lockbox_cell_ids", return_value={"reserved"}),
+            patch.object(build.fitting, "prior_entries", return_value={}) as prior,
+            patch.object(build.fitting, "tune_power_law", return_value={}),
+            patch.object(build.fitting, "fit_residual", return_value={}) as residual,
+            patch.object(build, "fit_detector", return_value={}) as detector,
+        ):
+            build.train_split("v1", frames, ["hybrid"], log=lambda *_: None, detector="stress_knn")
+        for fit in (prior, residual, detector):
+            self.assertEqual(set(fit.call_args.args[0]), {"safe"})
+
     def test_cv_and_lodo_exclude_reserved_cells_and_reject_legacy_caches(self):
         frame = pd.DataFrame({"cell_id": list("abcdefghijklmnop"), "domain_id": ["x"] * 10 + ["y"] * 6})
         fixed = cv.split_folds(frame)

@@ -3,7 +3,7 @@
     python -m src.forecast.ood_stress_eval --data data/raw/daher/train.parquet [--out results/forecast/ood_stress]
 
 The protocol is fixed in src/forecast/ood_stress_preregistration.txt (section 2). The 15 lockbox cells are left out of every fit and every
-evaluation of the stress detector (the ood.py detector, shown only for comparison, is fitted as build fits it).
+evaluation, including the comparison detector.
 Recall: share of the held-out domain's cells flagged by a detector fitted on all the other domains. False positives: share of the other
 domains' cells flagged under 5-fold cross-fitting by cell (a cell is never judged by a detector that saw it).
 """
@@ -85,8 +85,11 @@ def leave_one_domain_out(table: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFram
 def routing(cells: dict[str, pd.DataFrame], splits: dict[str, dict[str, list[str]]]) -> pd.DataFrame:
     """Cells of v1 and v2 sent to power_law, by this detector and by the one of ood.py, each fitted on the split's training cells as build does."""
     rows = []
+    locked = build.lockbox_cell_ids()
     for split in ("v1", "v2"):
-        train = {name: cells[name] for name in splits[split]["train"]}
+        if locked.intersection(splits[split]["valid"]):
+            raise ValueError(f"{split}: routing study includes reserved validation cells")
+        train = {name: cells[name] for name in splits[split]["train"] if name not in locked}
         stress = ood_stress.StressDetector(build.fit_detector(train, "stress_knn"))
         previous = ood.OODDetector(build.fit_detector(train, "knn_prefix"))
         for name in splits[split]["valid"]:
