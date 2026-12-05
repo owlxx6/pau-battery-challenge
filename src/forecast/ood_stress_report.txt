@@ -1,0 +1,75 @@
+Stress-descriptor detector for the hybrid's routing: NEGATIVE RESULT (2026-12-05)
+
+Decision: the detector is REJECTED by the pre-registered rule (src/forecast/ood_stress_preregistration.txt, sha256
+a2690a5ebc728ff5b596bd5eee9bf53b083d866f5352a46d02651a8475a53031, computed at 02:16 UTC before the detector was written, unchanged when
+the rule was applied). Hybrid v2 is 4.4115, above the 4.2862 of power_law; v1 is 3.4891, below 4.0 and identical to before. power_law
+stays the submission and the default detector of build stays the one of ood.py (PR #14). Nothing in power_law, residual_ml, common.py,
+the kit, the splits, the metrics, the scorer, submissions_final/ or the tags was touched. The lockbox was not scored (no --final) and its
+15 cells are in no fit and no evaluation of this detector (the power_law and residual_ml parts of the hybrid weights are fitted by the
+unchanged build, as before).
+
+1. LEAVE-ONE-DOMAIN-OUT (116 cells: b346 100, d18b 6, e304 10; the 15 lockbox cells left out)
+
+   held out   cells   recall   false positives (5-fold cross-fit)   leave-one-cell-out   threshold   targets: recall >= 80 %, false pos. <= 10 %
+   b346        100     8.0 %    6.2 % (pool: 16 cells)                6.2 %                0.719       FAIL (recall)
+   d18b          6    66.7 %    4.5 % (pool: 110 cells)               5.5 %                0.916       FAIL (recall)
+   e304         10    90.0 %    5.7 % (pool: 106 cells)               5.7 %                0.430       pass
+
+   False positives are on target everywhere (the threshold is calibrated on in-domain cells). Recall is not: a detector fitted on e304 and
+   d18b (16 cells) takes b346 for a known domain 92 % of the time, and 2 of the 6 d18b cells look like b346 or e304 cells in these 7 descriptors.
+
+2. THE ORGANIZERS' SCORER (evaluate_future_soh.py through src.forecast.score; macro-cell MAE, predict_s in seconds, two alternating passes)
+
+   hybrid with                    v1 MAE     v2 MAE     predict_s v1      predict_s v2    cells sent to power_law (v1 / v2)
+   ood.py detector (before)       3.489090   4.360498   13.4, 12.5        3.5, 3.4        1 of 26 / 12 of 16
+   stress detector (this work)    3.489090   4.411538   12.1, 12.4        3.2, 3.5        1 of 26 / 15 of 16
+   power_law (reference)          5.121499   4.286177
+
+   The detector costs nothing measurable (one 7-dimensional nearest-neighbour search per cell). Per domain, v2: d18b 3.8916 -> 4.0542,
+   e304 4.6418 -> 4.6259 (power_law alone: 3.97 and 4.47). Every forecast of the new hybrid on v1 (561,292) and v2 (208,694) is finite and
+   in [0, 100] (min 14.09 and 35.19, max 100). The packaged hybrid is three files, runs in a clean interpreter, and src.forecast.server_check
+   ends with "all runs pass" (matches the references 3.4891 and 4.4115 to 0.0).
+
+3. DECISION RULE (both must hold)
+
+   hybrid v1 < 4.0                 PASS   3.4891
+   hybrid v2 <= 4.2862             FAIL   4.4115 (+0.125)
+   The leave-one-domain-out targets are reported per domain and are not part of the rule: two of the three folds miss the recall target.
+
+4. READING (after the fact, to explain the number; nothing was changed because of it)
+
+   - One cell decides. Routing every v2 cell to power_law after row 33 gives 4.2613, inside the rule (this is the "4.2613" the pre-registration
+     calls a perfect route; it is the route by domain, not by cell, see 6). The detector flags 15 of the 16 v2 cells; the one it keeps on
+     residual_ml is an e304 cell (cell_55d55965d1e2fd91) where residual_ml has MAE 7.33 against 4.93 for power_law inside the hybrid: +0.150
+     on the macro mean, which is the whole gap (4.2613 + 0.150 = 4.4115).
+   - That cell is not an outlier of the detector, it is a cell that looks known: score 0.269 against a threshold of 0.315, with t_mean 7.2 C,
+     soc 0.52, i_rms 2.1 A, rest fraction 0.10, no hot hours, which sits inside the b346 cloud. The next three cells score 2.0 to 2.2
+     times their threshold, the others 4.4 to 13 times. A stress descriptor cannot flag a cell of an unseen domain that has a familiar stress.
+   - Against the ood.py detector the new one sends three more cells to power_law: two d18b cells where residual_ml was better (MAE 5.50 and
+     5.24 against 6.01 and 5.71, +0.061 on the mean) and one e304 cell where power_law is better (-0.010): net +0.051. It also keeps the
+     same single miss as ood.py, so it is slightly worse on v2 and equal on v1 (bit-identical MAE: the same single e304 cell is flagged).
+   - Novelty is not the same as "power_law wins". Among the 16 v2 cells, all from unseen domains, residual_ml beats power_law on 6. Choosing
+     per cell the better of the two routes would give 3.957 on v2, 0.30 below the all-power_law hybrid, a gain no novelty score can claim.
+   - Caveats: the verdict rests on one cell out of 16; the b346 fold fits on 16 cells; the rule needs all 16 flagged, so a detector that is
+     right 94 % of the time can still fail it.
+
+5. WHAT THIS LEAVES OPEN (each needs its own pre-registration; do not select on v1, v2 or this table)
+
+   - A rule that targets the route that wins instead of novelty: for example a classifier of the sign of (power_law MAE - residual_ml MAE) fitted
+     out of fold on training cells, validated leave-one-domain-out. Item 4 says that is where the margin is.
+   - Failing safe: flag everything outside the dense core of the largest domain (a far lower threshold). On v2 the all-power_law route is 4.2613,
+     on v1 it costs the whole in-domain gain, so it is a choice about how much the hidden test is expected to be out of domain.
+   - The decision uses 33 rows. A later second look (when the cell has more rows) is possible in the hybrid, which today freezes the route once.
+
+6. A WORDING SLIP IN THE PRE-REGISTRATION (the file is left as it was written, its hash is unchanged)
+
+   It says the hybrid with "a perfect per-cell route" would reach 4.2613 on v2. 4.2613 is the hybrid with every v2 cell routed to power_law,
+   that is the oracle by domain label; a per-cell oracle between the two routes is 3.957. Neither number enters the variant, the folds or the rule.
+
+7. REPRODUCE
+
+   python -m src.forecast.ood_stress_eval --data data/raw/daher/train.parquet --out results/forecast/ood_stress
+   python -m src.forecast.build --data data/raw/daher/train.parquet --kit data/raw/daher/kit --models hybrid --splits v1 v2 final --detector stress_knn --out results/forecast/ood_stress/submissions
+   python -m src.forecast.score results/forecast/ood_stress/submissions/hybrid --splits v1 v2 --out results/forecast/ood_stress
+   python -m src.forecast.package --candidate hybrid --weights results/forecast/ood_stress/submissions/hybrid/weights.json --out <empty folder>/hybrid
+   python -m src.forecast.server_check <folder>/hybrid --validation-weights results/forecast/ood_stress/submissions/hybrid --reference results/forecast/ood_stress/scores.csv
