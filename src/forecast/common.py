@@ -5,6 +5,7 @@ everything per cell is cached in the model object (CellCache) and only the new r
 Causality: a prediction uses only the rows of the history and the requested EFC.
 """
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +13,8 @@ import numpy as np
 STRESS_ROWS = 200  # rows used for the median stress descriptors (the start of life is enough, and stable)
 STRESS_NAMES = ["t_mean", "soc_mean", "soc_std", "i_rms", "rest_fraction", "hot_share", "high_soc_share", "efc_per_day"]
 _MEDIAN_COLUMNS = ["t_mean", "soc_mean", "soc_std", "i_rms", "rest_fraction"]
+# what CellCache.update reads from the history, in this order: the check-up of every row, then the last row's values, then the stress columns
+_UPDATE_COLUMNS = ["EFC_last_cu", "soh_last_cu", "EFC", "age_days", "hot_hours_cumulative", "high_soc_hours_cumulative", *_MEDIAN_COLUMNS]
 
 
 def load_json(path: Path) -> dict:
@@ -39,6 +42,12 @@ class CellCache:
         self.origin_efc = self.age_days = np.nan
         self.hot_hours = self.high_soc_hours = 0.0
         self._stress = {c: [] for c in _MEDIAN_COLUMNS}
+        self._medians: np.ndarray | None = None     # cached; the stress lists stop growing after STRESS_ROWS rows
+        self._sorted: tuple[np.ndarray, np.ndarray] | None = None  # cached checkups(), reset when a check-up is added
+        self._anchor: tuple[float, float] = (0.0, 100.0)  # anchor of _sorted
+        self._columns = self._positions = None      # column layout of the history table, checked at every call
+        self._public_only = True
+        self.memo: dict = {}                        # what the models derive from the check-ups alone; cleared when a check-up is added
 
     def update(self, history) -> "CellCache":
         n = len(history)
@@ -46,38 +55,69 @@ class CellCache:
             self.reset()
         if n == self.n_rows:
             return self
-        new = history.iloc[self.n_rows:]
-        efc = new["EFC"].to_numpy(float)
-        ce, cs = new["EFC_last_cu"].to_numpy(float), new["soh_last_cu"].to_numpy(float)
-        prev_e, prev_s = np.r_[self._last[0], ce[:-1]], np.r_[self._last[1], cs[:-1]]
-        finite = np.isfinite(ce) & np.isfinite(cs)
-        for i in np.flatnonzero(finite & ((ce != prev_e) | (cs != prev_s))):  # a new check-up shows up
-            self.cu_e.append(float(ce[i]))
-            self.cu_s.append(float(cs[i]))
-        if finite.any():
-            last = np.flatnonzero(finite)[-1]
-            self._last = (float(ce[last]), float(cs[last]))
+        start = self.n_rows
+        values = self._new_rows(history, start)  # (new rows, len(_UPDATE_COLUMNS)): one pandas conversion for all the columns read
+        # A gap carries no CU observation. Compare with the last observed pair across and within calls.
+        prev_e, prev_s = self._last
+        for e, s in values[:, :2].tolist():
+            if math.isfinite(e) and math.isfinite(s):
+                if e != prev_e or s != prev_s:
+                    self.cu_e.append(e)
+                    self.cu_s.append(s)
+                    self._sorted = None
+                    self.memo.clear()
+                prev_e, prev_s = e, s
+        self._last = prev_e, prev_s
         room = STRESS_ROWS - self.n_rows
         if room > 0:
-            for column in _MEDIAN_COLUMNS:
-                self._stress[column].extend(new[column].to_numpy(float)[:room].tolist())
-        self.origin_efc = float(efc[-1])
-        self.age_days = float(new["age_days"].to_numpy(float)[-1])
-        self.hot_hours = float(new["hot_hours_cumulative"].to_numpy(float)[-1])
-        self.high_soc_hours = float(new["high_soc_hours_cumulative"].to_numpy(float)[-1])
+            for column, name in enumerate(_MEDIAN_COLUMNS, 6):
+                self._stress[name].extend(values[:room, column].tolist())
+            self._medians = None
+        last_row = values[-1]
+        self.origin_efc, self.age_days = float(last_row[2]), float(last_row[3])
+        self.hot_hours, self.high_soc_hours = float(last_row[4]), float(last_row[5])
         self.n_rows = n
         return self
 
+    def _new_rows(self, history, start: int) -> np.ndarray:
+        """The rows of `history` from `start`, restricted to _UPDATE_COLUMNS, as a float array. The positions of the columns are cached and
+        checked against the table at every call; a table that cannot be converted as a whole (an extra text column) is read column by column."""
+        columns = history.columns
+        if self._columns is None or not columns.equals(self._columns):
+            positions = columns.get_indexer(_UPDATE_COLUMNS)
+            if (positions < 0).any():
+                raise KeyError(_UPDATE_COLUMNS[int(np.flatnonzero(positions < 0)[0])])
+            self._columns, self._positions = columns, positions
+            self._public_only = not any(name in columns for name in ("domain_id", "cell_id", "point_index", "soh_pct"))
+        if not self._public_only:
+            return history.iloc[start:, self._positions].to_numpy(float)
+        try:
+            return history.iloc[start:].to_numpy(float)[:, self._positions]
+        except (TypeError, ValueError):
+            return np.column_stack([history[name].to_numpy(float)[start:] for name in _UPDATE_COLUMNS])
+
+    def _sorted_checkups(self) -> tuple[np.ndarray, np.ndarray]:
+        """The check-ups ordered by EFC and the anchor, built once per set of check-ups. The arrays are the cache's own: never handed out."""
+        if self._sorted is None:
+            e, s = np.asarray(self.cu_e, float), np.asarray(self.cu_s, float)
+            order = np.argsort(e, kind="stable")
+            e, s = e[order], s[order]
+            e.flags.writeable = s.flags.writeable = False
+            self._sorted = (e, s)
+            self._anchor = (float(e[-1]), float(s[-1])) if len(e) else (0.0, 100.0)
+        return self._sorted
+
     def checkups(self) -> tuple[np.ndarray, np.ndarray]:
-        """Check-ups seen so far, ordered by EFC."""
-        e, s = np.asarray(self.cu_e, float), np.asarray(self.cu_s, float)
-        order = np.argsort(e, kind="stable")
-        return e[order], s[order]
+        """Check-ups seen so far, ordered by EFC, as (EFC, SoH). Fresh arrays: the caller may modify them, the cache keeps its own (the sort is
+        done once per set of check-ups). Handing out the cache's read-only arrays instead would save 0.012 to 0.024 s on the hybrid's run on
+        v2, under 1 % of the scorer's predict_s."""
+        e, s = self._sorted_checkups()
+        return e.copy(), s.copy()
 
     def anchor(self) -> tuple[float, float]:
         """(EFC, SoH) of the last check-up; (0, 100) when none is available yet."""
-        e, s = self.checkups()
-        return (float(e[-1]), float(s[-1])) if len(e) else (0.0, 100.0)
+        self._sorted_checkups()
+        return self._anchor
 
     def staleness(self) -> float:
         """EFC since the last check-up, clipped at 0 (in train the check-up can be a few EFC ahead of its row)."""
@@ -85,9 +125,13 @@ class CellCache:
 
     def descriptor(self) -> np.ndarray:
         """Stress descriptor of the cell (see STRESS_NAMES): median over the first STRESS_ROWS rows plus cumulative shares."""
-        medians = [_median(self._stress[c]) for c in _MEDIAN_COLUMNS]
+        if self._medians is None:
+            self._medians = np.array([_median(self._stress[c]) for c in _MEDIAN_COLUMNS])
+        out = np.empty(len(STRESS_NAMES))
+        out[:len(_MEDIAN_COLUMNS)] = self._medians
         hours = max(self.age_days * 24.0, 1e-6)
-        return np.array(medians + [self.hot_hours / hours, self.high_soc_hours / hours, self.origin_efc / max(self.age_days, 1e-6)])
+        out[-3:] = self.hot_hours / hours, self.high_soc_hours / hours, self.origin_efc / max(self.age_days, 1e-6)
+        return out
 
 
 def curve_from_decay(cache: CellCache, target_efc, decay) -> np.ndarray:
@@ -96,8 +140,10 @@ def curve_from_decay(cache: CellCache, target_efc, decay) -> np.ndarray:
     t = np.asarray(target_efc, float)
     e, s = cache.checkups()
     anchor_e, anchor_s = cache.anchor()
-    out = np.empty_like(t)
     after = t >= anchor_e
+    if after.all():  # the usual case: same numbers as the general path below, without the masks
+        return np.clip(anchor_s - np.maximum(decay(t) - decay(np.array([anchor_e]))[0], 0.0), 0.0, 100.0)
+    out = np.empty_like(t)
     if after.any():
         out[after] = anchor_s - np.maximum(decay(t[after]) - decay(np.array([anchor_e]))[0], 0.0)
     if (~after).any():
@@ -108,6 +154,8 @@ def curve_from_decay(cache: CellCache, target_efc, decay) -> np.ndarray:
 def make_monotone(target_efc, soh) -> np.ndarray:
     """Non-increasing in the target EFC, whatever the order of the targets."""
     t, y = np.asarray(target_efc, float), np.asarray(soh, float)
+    if t.size < 2 or bool((t[1:] >= t[:-1]).all()):  # already sorted (what the scorer sends): the stable argsort would be the identity
+        return np.clip(np.minimum.accumulate(y), 0.0, 100.0)
     order = np.argsort(t, kind="stable")
     out = np.empty_like(y)
     out[order] = np.minimum.accumulate(y[order])
@@ -128,17 +176,24 @@ class PriorTable:
         self.bandwidth = float(data["bandwidth"])
         self.floor = float(data.get("covariance_floor", 0.1))
         self.keep = np.ones(len(self.x), bool)                  # training only: leave a cell out of its own prior
+        # optional weight of every row in the kernel (external cells counted less); absent = every row counts 1, the original numbers
+        self.row_weight = np.asarray(data["row_weight"], float) if "row_weight" in data else None
         self._z = (self.x - self.center) / self.scale
-        self.global_cov = np.cov(self.theta.T) + 1e-9 * np.eye(2)
+        if self.row_weight is None:
+            self.global_cov = np.cov(self.theta.T) + 1e-9 * np.eye(2)
+        else:
+            self.global_cov = np.cov(self.theta.T, aweights=self.row_weight) + 1e-9 * np.eye(2)
 
     def weights(self, descriptor) -> np.ndarray:
         z = (np.asarray(descriptor, float) - self.center) / self.scale
         z = np.where(np.isfinite(z), z, 0.0)  # a missing component counts as an average one (the training mean): no NaN weights
-        w = np.exp(-0.5 * ((self._z - z) ** 2).sum(axis=1) / self.bandwidth ** 2) * self.keep + 1e-12 * self.keep
+        k = self.keep if self.row_weight is None else self.keep * self.row_weight
+        w = np.exp(-0.5 * ((self._z - z) ** 2).sum(axis=1) / self.bandwidth ** 2) * k + 1e-12 * k
         return w / w.sum()
 
-    def theta_prior(self, descriptor) -> tuple[np.ndarray, np.ndarray]:
-        w = self.weights(descriptor)
+    def theta_prior(self, descriptor, w=None) -> tuple[np.ndarray, np.ndarray]:
+        """w: self.weights(descriptor) when the caller already has it (computed once for several priors)."""
+        w = self.weights(descriptor) if w is None else w
         mean = w @ self.theta
         dev = self.theta - mean
         return mean, (w[:, None] * dev).T @ dev + self.floor * self.global_cov
@@ -146,21 +201,76 @@ class PriorTable:
     def rate_prior(self, descriptor) -> float:
         return float(self.weights(descriptor) @ self.rate)
 
-    def noise_prior(self, descriptor) -> float:
-        return float(self.weights(descriptor) @ self.noise)
+    def noise_prior(self, descriptor, w=None) -> float:
+        w = self.weights(descriptor) if w is None else w
+        return float(w @ self.noise)
+
+
+def compile_ensemble(ensemble: dict) -> dict:
+    """The exported trees as flat numpy arrays, built once at load time for ensemble_predict. Every node of every tree gets a global
+    index (tree after tree); child[2 * node] and child[2 * node + 1] are its left and right child, and a leaf points to itself on both
+    sides, so walking a reached leaf leaves it where it is. lr_value is learning_rate * value, the product that used to be taken at every
+    call. Same numbers as the JSON lists."""
+    if ensemble.get("compiled"):
+        return ensemble
+    trees = ensemble["trees"]
+    sizes = [len(tree["left"]) for tree in trees]
+    roots = np.r_[0, np.cumsum(sizes)[:-1]].astype(np.intp) if trees else np.zeros(0, np.intp)
+    child, leaves, feature, threshold, value = [], [], [], [], []
+    for root, tree in zip(roots, trees):
+        own = np.arange(len(tree["left"]), dtype=np.intp) + root
+        tree_left, tree_right = np.asarray(tree["left"], np.int64), np.asarray(tree["right"], np.int64)
+        leaf = tree_left < 0
+        pair = np.empty(2 * len(own), dtype=np.intp)
+        pair[0::2], pair[1::2] = np.where(leaf, own, tree_left + root), np.where(leaf, own, tree_right + root)
+        child.append(pair)
+        leaves.append(leaf)
+        feature.append(np.where(leaf, 0, np.asarray(tree["feature"], np.int64)))  # a leaf reads column 0, as before, and never moves
+        threshold.append(np.asarray(tree["threshold"], float))
+        value.append(np.asarray(tree["value"], float))
+
+    def flat(parts: list, dtype) -> np.ndarray:
+        return np.concatenate(parts).astype(dtype) if parts else np.zeros(0, dtype)
+    return {"compiled": True, "init": float(ensemble["init"]), "roots": roots, "child": flat(child, np.intp), "leaf": flat(leaves, bool),
+            "feature": flat(feature, np.intp), "threshold": flat(threshold, float),
+            "lr_value": float(ensemble["learning_rate"]) * flat(value, float), "depth": max((int(tree["depth"]) for tree in trees), default=0)}
+
+
+COMPACT_AFTER = (4, 7)  # levels after which the (row, tree) pairs that already sit on a leaf stop being walked
 
 
 def ensemble_predict(ensemble: dict, features: np.ndarray) -> np.ndarray:
-    """Gradient boosting exported as plain arrays (init + learning_rate * sum of trees): no sklearn needed at inference."""
-    out = np.full(len(features), float(ensemble["init"]))
-    rows = np.arange(len(features))
-    for tree in ensemble["trees"]:
-        left, right = np.asarray(tree["left"]), np.asarray(tree["right"])
-        feature, threshold, value = np.asarray(tree["feature"]), np.asarray(tree["threshold"]), np.asarray(tree["value"])
-        node = np.zeros(len(features), dtype=int)
-        for _ in range(int(tree["depth"])):
-            leaf = left[node] < 0
-            go_left = features[rows, np.where(leaf, 0, feature[node])] <= threshold[node]
-            node = np.where(leaf, node, np.where(go_left, left[node], right[node]))
-        out += float(ensemble["learning_rate"]) * value[node]
-    return out
+    """Gradient boosting exported as plain arrays (init + learning_rate * sum of trees): no sklearn needed at inference.
+    All trees walk all rows together; the sum is accumulated tree after tree, in the same order as a loop over trees. Most pairs reach a
+    leaf long before the deepest tree ends, so the pairs still walking are compacted at COMPACT_AFTER: the comparisons and the leaves
+    are the same, only the pairs that would stay where they are are no longer visited."""
+    compiled = compile_ensemble(ensemble)
+    features = np.ascontiguousarray(features, dtype=float)
+    roots = compiled["roots"]
+    n, n_trees = len(features), len(roots)
+    if n_trees == 0 or n == 0:
+        return np.full(n, compiled["init"])
+    child, feature, threshold, leaf = compiled["child"], compiled["feature"], compiled["threshold"], compiled["leaf"]
+    flat_features = features.ravel()
+    offset = np.repeat(np.arange(n, dtype=np.intp) * features.shape[1], n_trees)
+    final = np.broadcast_to(roots, (n, n_trees)).reshape(-1).copy()  # the node every (row, tree) pair ends on
+    node, walking = final, None                                       # walking: positions in `final` of the pairs still being walked
+    for level in range(compiled["depth"]):
+        go_left = flat_features[offset + feature[node]] <= threshold[node]
+        node = child[(node << 1) + ~go_left]
+        if level + 1 in COMPACT_AFTER:
+            moving = ~leaf[node]
+            if walking is None:
+                final, walking = node, np.flatnonzero(moving)
+                node, offset = node[walking], offset[walking]
+            else:
+                final[walking[~moving]] = node[~moving]
+                walking, node, offset = walking[moving], node[moving], offset[moving]
+    if walking is None:
+        final = node
+    else:
+        final[walking] = node
+    terms = np.empty((n, n_trees + 1))
+    terms[:, 0] = compiled["init"]
+    terms[:, 1:] = compiled["lr_value"][final].reshape(n, n_trees)
+    return np.cumsum(terms, axis=1)[:, -1]  # sequential: ((init + t0) + t1) + ..., the order of the former loop

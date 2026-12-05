@@ -1,0 +1,58 @@
+PRE-REGISTRATION: stress-descriptor detector for the hybrid's routing (written 2026-12-05, before the detector, the
+leave-one-domain-out evaluation or the scorer were run)
+
+What was known when this was written: the code of ood.py (PR #14) and of the hybrid; the official scores hybrid 3.4891 (v1) /
+4.3605 (v2) and power_law 5.1215 / 4.2862; that the hybrid with a perfect per-cell route would reach 4.2613 on v2, so the
+margin over power_law on v2 is 0.025 points and acceptance there needs an almost perfect route; that PR #14's detector sends 12
+of the 16 v2 cells to power_law. Looked at in the data, for units and missing values only: cell and row counts per domain, and
+the pooled min / median / max of the input columns over the first 33 rows of the cells. NOT looked at: any descriptor of the
+variant below, how domains separate in it, any leave-one-domain-out result, any score of the variant. One variant, fixed here.
+
+1. THE VARIANT
+   Descriptor of a cell: 7 numbers from the first 33 rows of its history (rows 0..32; the hybrid asks the detector once, at the
+   first forecast with at least 33 rows, which has exactly 33 rows with the kit's origins every 8 rows). Public history columns
+   only; nothing after row 32 is read, so the decision is the same whatever the length of the history passed in.
+     t_mean                    median over the 33 rows of t_mean
+     soc_mean                  median over the 33 rows of soc_mean
+     c_rate                    median over the 33 rows of i_rms (RMS current in A: the only per-row C-rate among the public
+                               columns, the nominal capacity is not an input)
+     rest_fraction             median over the 33 rows of rest_fraction
+     hot_hours_per_efc         log1p(hot_hours_cumulative[32] / max(EFC[32], 1))
+     high_soc_hours_per_efc    log1p(high_soc_hours_cumulative[32] / max(EFC[32], 1))
+     high_c_rate_hours_per_efc log1p(high_c_rate_hours_cumulative[32] / max(EFC[32], 1))
+   Medians use the finite values only. The descriptor is invalid (the cell is routed to power_law) when the history has fewer
+   than 33 rows, when a median column has no finite value, or when EFC[32] or a cumulative value is not finite or is negative.
+   Reference: the descriptors of the training cells, one per cell (a cell with an invalid descriptor is left out of the fit).
+   Standardisation: z = (x - median) / max(IQR, floor), median and IQR (np.percentile 75 minus 25, linear) over the training
+   descriptors, floors (1.0, 0.02, 0.05, 0.02, 0.1, 0.1, 0.1) in the order above.
+   Distance: d(a, b) = sqrt(mean over the 7 dimensions of (z_a - z_b)^2). Score of a cell = mean of d to its k = 3 nearest training
+   cells (k = n - 1 when there are fewer than 4 training cells).
+   Threshold: np.percentile(leave-one-cell-out scores, 95), the leave-one-cell-out score of a training cell being its score
+   against the other training cells with the same k; at least 1e-8.
+   Decision: out of domain (power_law) iff score > threshold or the descriptor is invalid. The hybrid is otherwise unchanged:
+   residual_ml until the detector is asked, then the route is frozen for the cell.
+   Training cells: the split's training cells WITHOUT the 15 lockbox cells (configs/validation_cells/lockbox.json), in every
+   split (v1, v2, final, lockbox). The lockbox cells enter no fit and no evaluation of this work; --final is never passed.
+   Nothing else changes: power_law, residual_ml, common.py, the kit, the splits, the metrics, the scorer, submissions_final/ and
+   the tags are not touched. The power_law and residual_ml parts of the hybrid weights are fitted by the unchanged build on the
+   split's training cells, as before (so, as since PR #19, v1 / v2 / final fits of those two parts still contain the lockbox
+   cells as ordinary training cells; the lockbox split removes them); only the "ood" part of the hybrid weights is new.
+
+2. EVALUATION
+   (a) Leave-one-domain-out, 3 folds: b346, e304 and d18b held out in turn. H = the non-lockbox cells of the held-out domain,
+       P = all the other non-lockbox cells.
+       Recall = share of H flagged by the detector fitted on P.
+       False positives = share of P flagged under 5-fold cross-fitting by cell: within each domain of P, the sorted cell ids are
+       permuted with numpy default_rng(0) and the i-th permuted cell goes to fold i mod 5; the cells of a fold are classified by a
+       detector fitted (references, standardisation, threshold) on the four other folds. The leave-one-cell-out rate (about 5 %
+       by construction) is also printed and is not used for the verdict.
+       Targets, per fold: recall >= 80 % and false positives <= 10 %.
+   (b) The organizers' evaluate_future_soh.py through src.forecast.score, on v1 and v2: the hybrid with this detector, weights
+       fitted by build on the training cells of each split. Reported: macro MAE, predict seconds, and how many cells of each
+       split the detector routes to power_law.
+   (c) Packaging: the hybrid still builds to exactly three files and passes server_check; predictions finite and in [0, 100].
+
+3. DECISION RULE
+   ACCEPT only if hybrid v1 < 4.0 AND hybrid v2 <= 4.2862 (it must beat or match power_law). Otherwise the result is reported
+   as negative and power_law stays the submission. The leave-one-domain-out targets are reported per domain; they are not part of
+   the acceptance rule. No change to the variant, its constants, the folds, the seed or the rule after any result is seen.

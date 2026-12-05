@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.forecast import fitting, ood, protocol
-from src.forecast.validation import split_cells
+from src.forecast import fitting, ood, ood_stress, protocol
+from src.forecast.validation import FIXED_SETS, lockbox_split, split_cells
 
 CODE = Path(__file__).resolve().parent
 MODELS = ["mean_rate", "anchor_only", "per_cell_rate", "power_law", "residual_ml"]
@@ -24,10 +24,28 @@ HELPERS = {
     "residual_ml": ["power_law.py"],
     "hybrid": ["power_law.py", "residual_ml.py"],
 }
+DETECTORS = ["knn_prefix", "stress_knn"]  # the detector of ood.py (PR #14) and the pre-registered one of ood_stress.py
+DEFAULT_DETECTOR = "knn_prefix"
 
 
 def write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def lockbox_cell_ids() -> set[str]:
+    """The committed lockbox cells (configs/validation_cells/lockbox.json)."""
+    manifest = json.loads((FIXED_SETS / "lockbox.json").read_text(encoding="utf-8"))
+    return {cell for cells in manifest["domains"].values() for cell in cells}
+
+
+def fit_detector(train_cells: dict[str, pd.DataFrame], detector: str = DEFAULT_DETECTOR) -> dict:
+    """Weights of the hybrid's detector. The stress detector never sees the lockbox cells, whatever the split."""
+    if detector == "stress_knn":
+        lockbox = lockbox_cell_ids()
+        return ood_stress.fit({name: frame for name, frame in train_cells.items() if name not in lockbox})
+    if detector != "knn_prefix":
+        raise ValueError(f"unknown detector {detector!r}: expected one of {DETECTORS}")
+    return ood.fit(train_cells)
 
 
 def assemble(out: Path, kit: Path, models: list[str]) -> dict[str, Path]:
@@ -45,13 +63,18 @@ def assemble(out: Path, kit: Path, models: list[str]) -> dict[str, Path]:
                 shutil.copy(CODE / "candidates" / helper, folder / helper)
             if name == "hybrid":
                 shutil.copy(CODE / "ood.py", folder / "ood.py")
+                shutil.copy(CODE / "ood_stress.py", folder / "ood_stress.py")
             (folder / "requirements.txt").write_text("numpy\n", encoding="utf-8")
         folders[name] = folder
     return folders
 
 
-def train_split(split: str, train_cells: dict[str, pd.DataFrame], models: list[str], log=print) -> dict[str, dict]:
-    """Weights of every requested model for one split."""
+def train_split(split: str, train_cells: dict[str, pd.DataFrame], models: list[str], log=print,
+                detector: str = DEFAULT_DETECTOR) -> dict[str, dict]:
+    """Weights of every requested model for one split (`detector`: the detector the hybrid carries)."""
+    if detector == "stress_knn":
+        locked = lockbox_cell_ids()
+        train_cells = {name: frame for name, frame in train_cells.items() if name not in locked}
     weights: dict[str, dict] = {}
     if "mean_rate" in models:
         weights["mean_rate"] = {"rate_points_per_efc": fitting.fit_mean_rate(train_cells)}
@@ -69,7 +92,7 @@ def train_split(split: str, train_cells: dict[str, pd.DataFrame], models: list[s
             if "residual_ml" in models:
                 weights["residual_ml"] = residual
             if "hybrid" in models:
-                weights["hybrid"] = {**residual, "ood": ood.fit(train_cells)}
+                weights["hybrid"] = {**residual, "ood": fit_detector(train_cells, detector)}
     return weights
 
 
@@ -79,17 +102,21 @@ def main() -> None:
     parser.add_argument("--kit", type=Path, required=True, help="folder with submissions/mean_rate/ of the organizers' kit (copied, never modified)")
     parser.add_argument("--out", type=Path, default=Path("results/forecast/submissions"))
     parser.add_argument("--models", nargs="+", default=MODELS, choices=[*MODELS, "hybrid"])
-    parser.add_argument("--splits", nargs="+", default=["v1", "v2", "final"], choices=["v1", "v2", "final"])
+    parser.add_argument("--splits", nargs="+", default=["v1", "v2", "final"], choices=["v1", "v2", "final", "lockbox"],
+                        help="lockbox fits on v1 training cells with the committed lockbox cells removed")
+    parser.add_argument("--detector", default=DEFAULT_DETECTOR, choices=DETECTORS, help="detector carried by the hybrid weights")
     args = parser.parse_args()
 
     train = pd.read_parquet(args.data)
     cells = protocol.cells_from_frame(train)
     splits = split_cells(train)
+    if "lockbox" in args.splits:
+        splits["lockbox"] = lockbox_split(train, splits)
     folders = assemble(args.out, args.kit, args.models)
     for split in args.splits:
         started = time.perf_counter()
         print(f"split {split}: fitting on {len(splits[split]['train'])} training cells")
-        weights = train_split(split, {n: cells[n] for n in splits[split]["train"]}, args.models)
+        weights = train_split(split, {n: cells[n] for n in splits[split]["train"]}, args.models, detector=args.detector)
         for name in args.models:
             if name not in weights:  # anchor_only has nothing to fit
                 continue

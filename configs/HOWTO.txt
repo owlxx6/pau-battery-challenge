@@ -13,9 +13,9 @@ Commands run from the repo root. Windows: .venv\Scripts\python ...   macOS/Linux
    lines once, right after cloning, otherwise the first run creates results/, the tree is "dirty"
    and src.run refuses the next run. Pick the command for your shell:
      PowerShell:
-       Add-Content .git/info/exclude ".venv/", "__pycache__/", "*.pyc", "data/", "results/", "submissions_final/", "models/", "logs/", "figures/", "notebooks/", "*.ipynb", ".ipynb_checkpoints/", "*.md", "README*", "notes*", "NOTES*", "*.log", "emissions*.csv", ".codecarbon.config", ".streamlit/"
+       Add-Content .git/info/exclude ".venv/", "__pycache__/", "*.pyc", "data/", "results/", "submissions_final/", "models/", "logs/", "figures/", "notebooks/", "*.ipynb", ".ipynb_checkpoints/", "*.md", "README*", "notes*", "NOTES*", "*.log", "emissions*.csv", ".codecarbon.config", ".streamlit/", "reports/"
      bash / zsh:
-       printf '%s\n' '.venv/' '__pycache__/' '*.pyc' 'data/' 'results/' 'submissions_final/' 'models/' 'logs/' 'figures/' 'notebooks/' '*.ipynb' '.ipynb_checkpoints/' '*.md' 'README*' 'notes*' 'NOTES*' '*.log' 'emissions*.csv' '.codecarbon.config' '.streamlit/' >> .git/info/exclude
+       printf '%s\n' '.venv/' '__pycache__/' '*.pyc' 'data/' 'results/' 'submissions_final/' 'models/' 'logs/' 'figures/' 'notebooks/' '*.ipynb' '.ipynb_checkpoints/' '*.md' 'README*' 'notes*' 'NOTES*' '*.log' 'emissions*.csv' '.codecarbon.config' '.streamlit/' 'reports/' >> .git/info/exclude
    Check: after any run, git status --porcelain prints nothing.
 
 2. DATA CONFIG (once per dataset)
@@ -63,6 +63,15 @@ Commands run from the repo root. Windows: .venv\Scripts\python ...   macOS/Linux
      python -m src.forecast.validation --data data/raw/daher/train.parquet --schema data/raw/daher/kit/schema.json --out data/valid
      python -m src.forecast.build --data data/raw/daher/train.parquet --kit data/raw/daher/kit      (weights per split, minutes)
      python -m src.forecast.score results/forecast/submissions/power_law      (organizers' scorer on v1 and v2, one or more folders)
+     python -m src.forecast.validation --fixed smoke --data data/raw/daher/train.parquet --schema data/raw/daher/kit/schema.json
+     python -m src.forecast.score submissions_final/power_law --splits smoke
+   Fixed cell lists live in configs/validation_cells/. Smoke reports execution and timing only. Use v1 and v2 for model choice.
+   Lockbox reserves 15 cells from b346, the only domain with cells outside both existing validation splits.
+     python -m src.forecast.validation --fixed lockbox --data data/raw/daher/train.parquet --schema data/raw/daher/kit/schema.json
+     python -m src.forecast.build --data data/raw/daher/train.parquet --kit data/raw/daher/kit --splits lockbox --models mean_rate per_cell_rate power_law residual_ml hybrid --out results/forecast/lockbox_submissions
+   This fits on the 90 remaining v1 training cells and writes weights_lockbox.json for each trainable candidate.
+   The scorer requires --final and weights_lockbox.json for lockbox evaluation. Final invocations and scorer attempts append to
+   results/forecast/final-runs.jsonl. Default lockbox scores go into results/forecast/lockbox/.
      python -m src.forecast.package --candidate power_law --out submissions_final/power_law      (the folder to hand in: submission.py with all the code, weights.json fitted on all cells, requirements.txt; also --candidate hybrid)
      python -m src.forecast.server_check submissions_final/power_law      (fresh venv, pip --only-binary=:all:, organizers' scorer)
    Hybrid / out-of-domain findings: src/forecast/domain_transfer.txt

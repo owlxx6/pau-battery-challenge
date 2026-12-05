@@ -1,0 +1,18 @@
+{
+  "seed": 0,
+  "purpose": "Quick execution checks only. Do not use smoke results for model choice.",
+  "domains": {
+    "domain_b346a28175ee4f3c": [
+      "cell_adedcebb35d20094",
+      "cell_d7eb201539aba98b"
+    ],
+    "domain_d18bae7879e18ee9": [
+      "cell_63ee0ce26a4f07ff",
+      "cell_dc35133531a3ae3c"
+    ],
+    "domain_e3047dfb4ba7ddb3": [
+      "cell_23f2488e6adb32fc",
+      "cell_cae45bb28681593f"
+    ]
+  }
+}

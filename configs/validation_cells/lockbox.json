@@ -1,0 +1,23 @@
+{
+  "seed": 0,
+  "purpose": "Final evaluation only.",
+  "domains": {
+    "domain_b346a28175ee4f3c": [
+      "cell_04ca268ba50673fa",
+      "cell_0b880ce3f00a1401",
+      "cell_1388530329caaeac",
+      "cell_26d1e9a686a41ff6",
+      "cell_39af0de6bdbf30c0",
+      "cell_3f05217cd24aef75",
+      "cell_6cfe78e502f64ed9",
+      "cell_77f54db1f5dc8114",
+      "cell_8d7f00ba989b6c30",
+      "cell_a3393c09c7dc69a5",
+      "cell_a642cbd8ed00e290",
+      "cell_c4769db277d89264",
+      "cell_cb39a47217e9a886",
+      "cell_e9f8be312772e74c",
+      "cell_fc3eb966b5d86f04"
+    ]
+  }
+}
