@@ -416,7 +416,7 @@ def page_securite() -> None:
             ax2.bar(positions, d.over_gt5_pct, largeur, label=MODELES[modele], color=couleurs[i])
         for ax, titre, unite in ((ax1, "Erreur moyenne vers le haut", "points de santé (> 0 : surestimation)"),
                                  (ax2, "Surestimations de plus de 5 points", "% des prévisions")):
-            ax.set_xticks(range(len(groupes)), groupes)
+            ax.set_xticks(range(len(groupes)), [g.replace("-", "\n à ") if g[0].isdigit() else g.replace(">", "plus de\n") for g in groupes])
             ax.set_xlabel("Distance de la prévision (cycles d'usage, EFC)")
             ax.set_ylabel(unite)
             ax.set_title(titre)
