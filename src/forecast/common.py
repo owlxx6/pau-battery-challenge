@@ -56,10 +56,8 @@ class CellCache:
             return self
         start = self.n_rows
         values = self._new_rows(history, start)  # (new rows, len(_UPDATE_COLUMNS)): one pandas conversion for all the columns read
-        # A row shows a new check-up when its (EFC_last_cu, soh_last_cu) is finite and differs from the PREVIOUS ROW's pair (from the last
-        # finite pair seen, for the first new row). A few rows per call: a plain loop is cheaper than a dozen numpy calls.
+        # A gap carries no CU observation. Compare with the last observed pair across and within calls.
         prev_e, prev_s = self._last
-        last = None
         for e, s in values[:, :2].tolist():
             if math.isfinite(e) and math.isfinite(s):
                 if e != prev_e or s != prev_s:
@@ -67,10 +65,8 @@ class CellCache:
                     self.cu_s.append(s)
                     self._sorted = None
                     self.memo.clear()
-                last = (e, s)
-            prev_e, prev_s = e, s
-        if last is not None:
-            self._last = last
+                prev_e, prev_s = e, s
+        self._last = prev_e, prev_s
         room = STRESS_ROWS - self.n_rows
         if room > 0:
             for column, name in enumerate(_MEDIAN_COLUMNS, 6):

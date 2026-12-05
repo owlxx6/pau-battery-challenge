@@ -216,6 +216,22 @@ class PackagedFolderTest(unittest.TestCase):
         self.assertIsNone(fresh.detector_error)
 
     # ---- awkward inputs
+    def test_a_repeated_cu_after_a_gap_is_one_observation_at_stride_eight(self):
+        frame = self.frame[FEATURES].iloc[:17].copy()
+        frame["EFC_last_cu"], frame["soh_last_cu"] = 4., 97.
+        frame.loc[frame.index[8], ["EFC_last_cu", "soh_last_cu"]] = np.nan
+        targets = np.array([45., 110., 400.])
+        for name in ("power_law", "hybrid"):
+            module, model = self.loaded[name]
+            state = copy.deepcopy(model)
+            for size in (1, 9, 17):
+                actual = module.predict(state, frame.iloc[:size], targets)
+            direct = copy.deepcopy(model)
+            expected = module.predict(direct, frame, targets)
+            cache = direct.cache if name == "power_law" else direct.residual.cache
+            self.assertEqual(len(cache.cu_e), 1)
+            np.testing.assert_array_equal(actual, expected)
+
     def validate(self, name: str, out, targets: np.ndarray, history: pd.DataFrame, label: str) -> None:
         out = np.asarray(out, dtype=float)
         where = f"{name} / {label}"
