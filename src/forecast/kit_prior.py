@@ -246,7 +246,7 @@ def report(args: argparse.Namespace) -> None:
         row = {"config": config, "n_kit_cv": cvs.n_kit.mean(), "cv_mean": cvs.mae.mean(), "cv_folds": len(cvs),
                **{f"lodo_{f.removeprefix('lodo_')}": lodo.loc[f, "mae"] for f in lodo.index}, "lodo_mean": lodo.mae.mean(),
                "over5_cv": np.average(cvs.over5_pct, weights=cvs.pairs), "over5_lodo": np.average(lodo.over5_pct, weights=lodo.pairs),
-               "long_mae_cv": np.average(cvs.long_mae, weights=cvs.long_pairs), "long_mae_lodo": np.average(lodo.long_mae, weights=lodo.long_pairs),
+               "long_mae_cv": np.average(cvs.long_mae, weights=cvs.long_pairs), "long_mae_lodo": np.average(lodo.long_mae.fillna(0), weights=lodo.long_pairs),
                "predict_s_cv": cvs.predict_s.sum()}
         for split in ("v1", "v2"):
             s = g[g.fold == split]
