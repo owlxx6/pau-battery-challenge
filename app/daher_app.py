@@ -32,36 +32,120 @@ BORNES_HORIZON = [50, 150, 300, 700, 1500]
 MARGES_DEFAUT = [0.7, 1.2, 1.8, 2.3, 3.8, 8.5]
 SEUIL_LOINTAIN = 1000  # cycles d'usage au-delà desquels on conseille de remesurer
 
-st.set_page_config(page_title="Santé de batterie : prévision", layout="wide")
+st.set_page_config(page_title="Santé de batterie : prévision", layout="wide", initial_sidebar_state="collapsed")
+
+# Thème clair demandé à Streamlit (pris en compte dès la première interaction) ; le CSS ci-dessous rend l'aspect clair dès le premier affichage.
+try:
+    from streamlit import config as _config
+    for _cle, _valeur in {"theme.base": "light", "theme.primaryColor": "#0071e3", "theme.backgroundColor": "#fbfbfd",
+                          "theme.secondaryBackgroundColor": "#f5f5f7", "theme.textColor": "#1d1d1f"}.items():
+        _config.set_option(_cle, _valeur)
+except Exception:
+    pass
 
 
-# ---------------------------------------------------------------- apparence
-def theme_sombre() -> bool:
-    try:
-        return st.context.theme.type == "dark"
-    except Exception:
-        return False
+# ---------------------------------------------------------------- apparence (style sobre, clair, très aéré)
+COULEURS = {"texte": "#1d1d1f", "discret": "#6e6e73", "trait": "#d2d2d7", "reel": "#c4c4c9", "prevision": "#4a90e2", "marge": "#ffd6a3",
+            "alerte": "#ff3b30", "point": "#86868b", "vert": "#8fd19e", "accent": "#0071e3"}
+TONS = {"info": ("#f2f7ff", "#0a4a94"), "succes": ("#f0faf3", "#1b6b34"), "alerte": ("#fff8ec", "#8a5a00"), "danger": ("#fff3f2", "#a3261d"),
+        "neutre": ("#f5f5f7", "#1d1d1f")}
+CSS = """
+<style>
+html, body, .stApp { background: #fbfbfd !important; color: #1d1d1f; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
+  "Segoe UI Variable Display", "Segoe UI", "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+header[data-testid="stHeader"], [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="stToolbar"],
+  [data-testid="stDecoration"], #MainMenu, footer { display: none !important; }
+.block-container { max-width: 1040px; padding: 3.2rem 1.5rem 6rem; }
+h1 { font-weight: 600 !important; font-size: 2.8rem !important; letter-spacing: -0.03em; color: #1d1d1f !important; padding: 0.6rem 0 0.4rem; }
+h2, h3 { font-weight: 600 !important; letter-spacing: -0.02em; color: #1d1d1f !important; }
+.stApp p, .stApp li, .stApp label, .stApp span, [data-testid="stMarkdownContainer"] { color: #1d1d1f; }
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] * { color: #6e6e73 !important; font-size: 0.86rem; }
+[data-testid="stMarkdownContainer"] p { font-size: 1.05rem; line-height: 1.55; font-weight: 400; }
+[data-testid="stWidgetLabel"] p { color: #6e6e73 !important; font-size: 0.9rem; font-weight: 500; }
+/* navigation et choix : boutons en pastille, sans cercle */
+[data-testid="stRadioGroup"] { gap: 0.4rem; flex-wrap: wrap; }
+[data-testid="stRadioGroup"] > div { margin: 0; }
+[data-testid="stRadioOption"] { background: #f0f0f3; border-radius: 980px; padding: 0.4rem 1.1rem; margin: 0; transition: background .2s; cursor: pointer; }
+[data-testid="stRadioOption"] > div > div:first-child { display: none !important; }
+[data-testid="stRadioOption"] p { font-size: 0.95rem; color: #1d1d1f !important; }
+[data-testid="stRadioOption"]:hover { background: #e6e6ea; }
+[data-testid="stRadioOption"][data-selected="true"] { background: #1d1d1f; }
+[data-testid="stRadioOption"][data-selected="true"] p { color: #ffffff !important; }
+/* boutons */
+.stButton > button { background: #f0f0f3; color: #1d1d1f; border: none; border-radius: 980px; padding: 0.45rem 1.2rem; font-weight: 500; box-shadow: none; }
+.stButton > button:hover { background: #e4e4e8; color: #1d1d1f; border: none; }
+.stButton > button p { color: #1d1d1f !important; }
+/* listes déroulantes */
+div[data-baseweb="select"] > div { background: #ffffff !important; border: 1px solid #d2d2d7 !important; border-radius: 12px !important; color: #1d1d1f !important; }
+div[data-baseweb="select"] * { color: #1d1d1f !important; }
+div[data-baseweb="popover"], div[data-baseweb="popover"] ul, div[data-baseweb="menu"] { background: #ffffff !important; color: #1d1d1f !important; }
+div[data-baseweb="popover"] li { background: #ffffff !important; color: #1d1d1f !important; }
+div[data-baseweb="popover"] li:hover { background: #f5f5f7 !important; }
+span[data-baseweb="tag"] { background: #e8f1fd !important; border-radius: 980px !important; }
+span[data-baseweb="tag"] * { color: #0071e3 !important; }
+/* curseur */
+div[data-baseweb="slider"] div[role="slider"] { background: #ffffff !important; box-shadow: 0 1px 6px rgba(0,0,0,.25) !important; border: none !important; }
+[data-testid="stSliderThumbValue"], [data-testid="stSliderTickBarMin"], [data-testid="stSliderTickBarMax"] { color: #6e6e73 !important; }
+/* volet repliable */
+[data-testid="stExpander"] { border: 1px solid #e8e8ed; border-radius: 16px; background: #ffffff; }
+[data-testid="stExpander"] summary, [data-testid="stExpander"] summary * { color: #1d1d1f !important; }
+[data-testid="stExpander"] details { background: #ffffff; border-radius: 16px; }
+/* cartes et notes */
+.carte { background: #ffffff; border: 1px solid #ececf0; border-radius: 22px; padding: 1.6rem 1.5rem; box-shadow: 0 2px 14px rgba(0,0,0,0.035); height: 100%; }
+.carte .titre { color: #6e6e73; font-size: 0.85rem; font-weight: 500; margin-bottom: 0.5rem; }
+.carte .valeur { color: #1d1d1f; font-size: 2.6rem; font-weight: 600; letter-spacing: -0.03em; line-height: 1.1; }
+.carte .legende { color: #86868b; font-size: 0.85rem; margin-top: 0.55rem; line-height: 1.4; }
+.note { border-radius: 18px; padding: 1rem 1.3rem; margin: 0.6rem 0; font-size: 1rem; line-height: 1.5; }
+.table-douce { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+.table-douce th { color: #6e6e73; font-weight: 500; text-align: left; padding: 0.7rem 0.6rem; border-bottom: 1px solid #e8e8ed; }
+.table-douce td { color: #1d1d1f; padding: 0.7rem 0.6rem; border-bottom: 1px solid #f0f0f3; }
+.espace { height: 1.2rem; }
+[data-baseweb="tooltip"] > div, [data-baseweb="tooltip"] div { background: #1d1d1f !important; color: #ffffff !important; border-radius: 10px !important; }
+</style>
+"""
+
+
+def appliquer_style() -> None:
+    st.markdown(CSS, unsafe_allow_html=True)
 
 
 def palette() -> dict:
-    if theme_sombre():
-        return {"texte": "#e8e8e8", "reel": "#a0a4aa", "prevision": "#4da3ff", "marge": "#ffb347", "alerte": "#ff6b6b", "point": "#ffffff", "vert": "#5ccf7a"}
-    return {"texte": "#262730", "reel": "#8a8f98", "prevision": "#1f77b4", "marge": "#ffb347", "alerte": "#d62728", "point": "#262730", "vert": "#2ca02c"}
+    return COULEURS
 
 
 @contextmanager
 def style_graphique():
-    """Graphiques lisibles : grande police, fond transparent, couleurs adaptées au thème de la page."""
+    """Graphiques épurés : fond transparent, traits fins, couleurs pastel."""
     c = palette()
-    with plt.rc_context({"font.size": 13, "axes.labelsize": 13, "axes.titlesize": 14, "legend.fontsize": 11, "text.color": c["texte"],
-                         "axes.labelcolor": c["texte"], "xtick.color": c["texte"], "ytick.color": c["texte"], "axes.edgecolor": c["texte"],
-                         "figure.facecolor": "none", "axes.facecolor": "none", "savefig.transparent": True}):
+    with plt.rc_context({"font.size": 13, "axes.labelsize": 12, "axes.titlesize": 14, "legend.fontsize": 11, "text.color": c["texte"],
+                         "axes.labelcolor": c["discret"], "xtick.color": c["discret"], "ytick.color": c["discret"], "axes.edgecolor": c["trait"],
+                         "axes.grid": True, "axes.grid.axis": "y", "grid.color": "#efeff2", "grid.linewidth": 1.0, "axes.axisbelow": True,
+                         "figure.facecolor": "none", "axes.facecolor": "none", "savefig.transparent": True, "font.family": "sans-serif",
+                         "font.sans-serif": ["SF Pro Display", "Segoe UI Variable Display", "Segoe UI", "Helvetica Neue", "DejaVu Sans"]}):
         yield c
 
 
+def note(texte: str, ton: str = "info") -> None:
+    fond, encre = TONS[ton]
+    st.markdown(f'<div class="note" style="background:{fond};color:{encre}">{texte}</div>', unsafe_allow_html=True)
+
+
+def carte(titre: str, valeur: str, legende: str = "", aide: str = "") -> str:
+    """Carte de chiffre clé (HTML). `aide` apparaît au survol."""
+    return (f'<div class="carte" title="{aide}"><div class="titre">{titre}</div><div class="valeur">{valeur}</div>'
+            f'<div class="legende">{legende}</div></div>')
+
+
+def tableau_html(df: pd.DataFrame) -> None:
+    df = df.copy()
+    df.index.name = None
+    df.columns.name = None
+    st.markdown(df.to_html(classes="table-douce", border=0, escape=True), unsafe_allow_html=True)
+
+
 def bandeaux(voit: str, retenir: str) -> None:
-    st.info(f"**Ce que vous voyez :** {voit}")
-    st.success(f"**À retenir :** {retenir}")
+    note(f"<b>Ce que vous voyez.</b> {voit}", "info")
+    note(f"<b>À retenir.</b> {retenir}", "succes")
 
 
 # ---------------------------------------------------------------- utilitaires
@@ -71,7 +155,7 @@ def fr(value: float, digits: int = 2) -> str:
 
 
 def manquant(chemin: Path, quoi: str) -> None:
-    st.warning(f"Fichier introuvable : {quoi} ({chemin.relative_to(ROOT).as_posix()}). Cette partie ne peut pas être affichée.")
+    note(f"Fichier introuvable : {quoi} ({chemin.relative_to(ROOT).as_posix()}). Cette partie ne peut pas être affichée.", "alerte")
 
 
 @st.cache_data
@@ -216,9 +300,7 @@ def page_accueil() -> None:
     else:
         manquant(DEFENCE / "frugality.csv", "table de sobriété")
     for colonne, (titre, valeur, legende, aide) in zip(colonnes, cartes):
-        with colonne.container(border=True):
-            st.metric(titre, valeur, help=aide)
-            st.caption(legende)
+        colonne.markdown(carte(titre, valeur, legende, aide), unsafe_allow_html=True)
 
 
 def pour_les_curieux(res: dict, part: float, niveau: str) -> None:
@@ -244,8 +326,8 @@ def page_prevision() -> None:
     if not SUBMISSION.exists():
         manquant(SUBMISSION, "modèle soumis")
         return
-    jeu = st.sidebar.radio("Jeu de test", list(SPLITS), format_func=SPLITS.get, key="jeu",
-                           help="Des batteries mises de côté : le modèle ne les a jamais vues pendant son entraînement.")
+    jeu = st.radio("Jeu de test", list(SPLITS), format_func=SPLITS.get, key="jeu", horizontal=True,
+                   help="Des batteries mises de côté : le modèle ne les a jamais vues pendant son entraînement.")
     df = batteries_validation(jeu)
     if df is None:
         manquant(VALID / jeu / "test.parquet", "batteries de validation")
@@ -279,7 +361,7 @@ def page_prevision() -> None:
     try:
         res = prevision(jeu, cell_id, ligne_origine)
     except Exception as erreur:
-        st.error(f"Impossible de calculer la prévision : {type(erreur).__name__}: {erreur}")
+        note(f"Impossible de calculer la prévision : {type(erreur).__name__}: {erreur}", "danger")
         return
 
     futur = res["efc_futur"]
@@ -289,16 +371,16 @@ def page_prevision() -> None:
         fig, ax = plt.subplots(figsize=(11, 5.5))
         ax.plot(efc, soh_reel, color=c["reel"], lw=2.5, label="Santé réelle (cachée au modèle après le présent)")
         if len(futur):
-            ax.fill_between(futur, res["soh_predit"] - marge, res["soh_predit"], color=c["marge"], alpha=0.35, lw=0,
+            ax.fill_between(futur, res["soh_predit"] - marge, res["soh_predit"], color=c["marge"], alpha=0.9, lw=0,
                             label="Marge de sécurité (8 fois sur 10, la réalité est dans la zone ou au-dessus)")
             ax.plot(futur, res["soh_predit"], color=c["prevision"], lw=3, label="Prévision du modèle")
             if distance.max() > SEUIL_LOINTAIN:
-                ax.axvspan(efc[ligne_origine] + SEUIL_LOINTAIN, futur.max(), color=c["alerte"], alpha=0.07, lw=0)
+                ax.axvspan(efc[ligne_origine] + SEUIL_LOINTAIN, futur.max(), color=c["alerte"], alpha=0.05, lw=0)
         if res["n_checkups"]:
             ax.scatter(res["checkups_e"], res["checkups_s"], color=c["point"], s=26, zorder=3, label="Contrôles de capacité connus")
-        ax.scatter([res["ancre"][0]], [res["ancre"][1]], color=c["marge"], edgecolor=c["texte"], s=130, marker="D", zorder=4,
+        ax.scatter([res["ancre"][0]], [res["ancre"][1]], color=c["marge"], edgecolor="white", linewidth=1.5, s=120, marker="D", zorder=4,
                    label="Dernier contrôle (point de départ de la prévision)")
-        ax.axvline(efc[ligne_origine], color=c["texte"], ls=":", lw=1.3)
+        ax.axvline(efc[ligne_origine], color=c["discret"], ls=":", lw=1.2)
         ax.annotate("Moment présent", (efc[ligne_origine], ax.get_ylim()[0]), xytext=(4, 8), textcoords="offset points", fontsize=11)
         ax.set_xlabel("Cycles d'usage (EFC)")
         ax.set_ylabel("Santé de la batterie (%)")
@@ -309,11 +391,11 @@ def page_prevision() -> None:
                "Une zone rosée signale les prévisions à plus de 1 000 cycles d'usage du moment présent.")
 
     if len(futur) and distance.max() > SEUIL_LOINTAIN:
-        st.warning("**Prévision lointaine : remesurer conseillé.** Au-delà de 1 000 cycles d'usage, l'erreur et le risque de surestimer la santé augmentent nettement.")
+        note("<b>Prévision lointaine : remesurer conseillé.</b> Au-delà de 1 000 cycles d'usage, l'erreur et le risque de surestimer la santé augmentent nettement.", "alerte")
     if genou is not None and genou > efc[ligne_origine]:
-        st.info("**Le genou de fin de vie.** Après l'origine, la vraie courbe (gris) plonge brusquement : c'est le « genou », une accélération soudaine de l'usure "
+        note("<b>Le genou de fin de vie.</b> Après l'origine, la vraie courbe (gris) plonge brusquement : c'est le « genou », une accélération soudaine de l'usure "
                 "en fin de vie. Notre courbe est volontairement régulière et ne le modélise pas : elle ne peut pas l'anticiper. "
-                "C'est pourquoi la prévision reste au-dessus de la réalité à ce moment, et pourquoi il faut remesurer.")
+                "C'est pourquoi la prévision reste au-dessus de la réalité à ce moment, et pourquoi il faut remesurer.", "neutre")
 
     part = res["part_prior"]
     niveau = "forte" if part > 0.97 else "moyenne" if part > 0.90 else "faible"
@@ -368,7 +450,7 @@ def page_scores() -> None:
     tableau.index = [MODELES[m] for m in tableau.index]
     tableau.columns = [f"Erreur sur {SPLITS.get(c, c)} (points de santé)" for c in tableau.columns]
     with st.expander("Voir les chiffres exacts"):
-        st.dataframe(tableau.map(lambda v: fr(v, 4)), use_container_width=True)
+        tableau_html(tableau.map(lambda v: fr(v, 4)))
 
     st.subheader("Est-ce solide ?")
     cv = parser_cv()
@@ -377,13 +459,13 @@ def page_scores() -> None:
         return
     c1, c2 = st.columns(2)
     ecart = f" Écart-type entre les essais : {fr(cv['ecart_plis'], 1)}." if cv["ecart_plis"] is not None else ""
-    with c1.container(border=True):
-        st.metric("Test de stabilité", f"{fr(cv['cv'], 1)} points", help="Validation croisée : on cache des batteries au hasard, on entraîne sur les autres, on teste sur les cachées.")
-        st.caption(f"On cache des batteries au hasard, on apprend sur les autres, puis on teste sur celles cachées. 15 essais.{ecart}")
-    with c2.container(border=True):
-        st.metric("Test sur un type inconnu", f"{fr(cv['lodo'], 1)} points", help="LODO : on retire toute une famille de batteries de l'entraînement, puis on teste dessus.")
-        st.caption(f"On retire une famille entière de batteries et on teste dessus. Par famille : b346 {fr(cv['lodo_familles'][0], 1)}, "
-                   f"d18b {fr(cv['lodo_familles'][1], 1)}, e304 {fr(cv['lodo_familles'][2], 1)}. Sur un type jamais vu, l'erreur est plus forte.")
+    c1.markdown(carte("Test de stabilité", f"{fr(cv['cv'], 1)} points",
+                      f"On cache des batteries au hasard, on apprend sur les autres, puis on teste sur celles cachées. 15 essais.{ecart}",
+                      "Validation croisée : on cache des batteries au hasard, on entraîne sur les autres, on teste sur les cachées."), unsafe_allow_html=True)
+    c2.markdown(carte("Test sur un type inconnu", f"{fr(cv['lodo'], 1)} points",
+                      f"On retire une famille entière de batteries et on teste dessus. Par famille : b346 {fr(cv['lodo_familles'][0], 1)}, "
+                      f"d18b {fr(cv['lodo_familles'][1], 1)}, e304 {fr(cv['lodo_familles'][2], 1)}. Sur un type jamais vu, l'erreur est plus forte.",
+                      "LODO : on retire toute une famille de batteries de l'entraînement, puis on teste dessus."), unsafe_allow_html=True)
 
 
 def page_securite() -> None:
@@ -402,7 +484,7 @@ def page_securite() -> None:
                            help="Vous pouvez comparer notre modèle et le modèle hybride.")
     horizon = bias[(bias.dimension == "horizon") & (bias.set == jeu) & (bias.model.isin(choix))]
     if horizon.empty:
-        st.info("Aucune donnée pour cette sélection.")
+        note("Aucune donnée pour cette sélection.", "neutre")
         return
     groupes = list(dict.fromkeys(horizon.group))
     with style_graphique() as c:
@@ -421,11 +503,11 @@ def page_securite() -> None:
             ax.set_ylabel(unite)
             ax.set_title(titre)
             ax.spines[["top", "right"]].set_visible(False)
-        ax1.axhline(0, color=c["texte"], lw=0.8)
+        ax1.axhline(0, color=c["trait"], lw=1)
         ax1.legend(frameon=False)
         st.pyplot(fig, clear_figure=True)
-    st.error("**Au-delà de ~1000 EFC, remesurer.** Plus on prévoit loin du moment présent, plus l'erreur et le risque de surestimation augmentent. "
-             "Un nouveau contrôle de capacité remet la prévision sur de bons rails.")
+    note("<b>Au-delà de ~1000 EFC, remesurer.</b> Plus on prévoit loin du moment présent, plus l'erreur et le risque de surestimation augmentent. "
+             "Un nouveau contrôle de capacité remet la prévision sur de bons rails.", "danger")
     st.caption("La distance se compte depuis le moment présent, c'est-à-dire le dernier point connu de la batterie. "
                "Au-delà de 1 500 cycles d'usage, plus de 30 % des prévisions surestiment de plus de 5 points (batteries cachées).")
 
@@ -450,16 +532,17 @@ def page_sobriete() -> None:
     }
     manquantes = [col for col in colonnes if col not in frugalite]
     if manquantes:
-        st.warning(f"Colonnes absentes de frugality.csv : {', '.join(manquantes)}.")
+        note(f"Colonnes absentes de frugality.csv : {', '.join(manquantes)}.", "alerte")
         return
     tableau = frugalite[list(colonnes)].rename(columns=colonnes)
     tableau["Modèle"] = tableau["Modèle"].map(lambda m: MODELES.get(m, m))
-    st.dataframe(tableau.set_index("Modèle").map(lambda v: fr(v, 3) if isinstance(v, float) else v), use_container_width=True)
+    tableau_html(tableau.set_index("Modèle").T.map(lambda v: fr(v, 3) if isinstance(v, float) else v))
     st.caption("Les énergies sont des maxima estimés à partir du temps de calcul et de la puissance du processeur, pas des mesures sur prise. "
                "Le modèle hybride est plus précis sur v1 mais pèse 14 fois plus lourd et s'apprend près de 4 fois plus longtemps.")
 
 
 PAGES = {"Accueil": page_accueil, "Prévision interactive": page_prevision, "Scores": page_scores,
          "Sécurité": page_securite, "Sobriété": page_sobriete}
-page = st.sidebar.radio("Navigation", list(PAGES), help="Choisissez la page à afficher.")
+appliquer_style()
+page = st.radio("Navigation", list(PAGES), horizontal=True, label_visibility="collapsed", key="page")
 PAGES[page]()
