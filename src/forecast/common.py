@@ -46,6 +46,7 @@ class CellCache:
         self._sorted: tuple[np.ndarray, np.ndarray] | None = None  # cached checkups(), reset when a check-up is added
         self._anchor: tuple[float, float] = (0.0, 100.0)  # anchor of _sorted
         self._columns = self._positions = None      # column layout of the history table, checked at every call
+        self._public_only = True
         self.memo: dict = {}                        # what the models derive from the check-ups alone; cleared when a check-up is added
 
     def update(self, history) -> "CellCache":
@@ -87,6 +88,9 @@ class CellCache:
             if (positions < 0).any():
                 raise KeyError(_UPDATE_COLUMNS[int(np.flatnonzero(positions < 0)[0])])
             self._columns, self._positions = columns, positions
+            self._public_only = not any(name in columns for name in ("domain_id", "cell_id", "point_index", "soh_pct"))
+        if not self._public_only:
+            return history.iloc[start:, self._positions].to_numpy(float)
         try:
             return history.iloc[start:].to_numpy(float)[:, self._positions]
         except (TypeError, ValueError):

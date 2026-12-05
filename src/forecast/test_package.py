@@ -216,6 +216,17 @@ class PackagedFolderTest(unittest.TestCase):
         self.assertIsNone(fresh.detector_error)
 
     # ---- awkward inputs
+    def test_private_values_are_never_converted_to_numbers(self):
+        class Private:
+            def __float__(self):
+                raise AssertionError("an inference path accessed a private value")
+
+        history = self.frame[FEATURES].iloc[:41]
+        extra = history.assign(**{k: Private() for k in ("cell_id", "domain_id", "point_index", "soh_pct")})
+        for name in ("hybrid", "power_law"):
+            targets = np.array([80., 140.])
+            np.testing.assert_array_equal(self.predict(name, history, targets), self.predict(name, extra, targets))
+
     def test_delayed_first_call_uses_same_ood_evidence_as_incremental_worker(self):
         frame = self.frame[FEATURES].iloc[:81].copy()
         frame.loc[frame.index[33:], "t_mean"] = 5000.
