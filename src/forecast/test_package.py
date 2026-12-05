@@ -216,6 +216,27 @@ class PackagedFolderTest(unittest.TestCase):
         self.assertIsNone(fresh.detector_error)
 
     # ---- awkward inputs
+    def test_interleaved_cells_cold_start_negative_lag_and_extreme_targets(self):
+        histories = [self.frame[FEATURES].iloc[:65].copy() for _ in range(2)]
+        histories[0][["has_cu", "soh_last_cu", "EFC_last_cu"]] = [False, np.nan, np.nan]
+        histories[1]["EFC_last_cu"] = histories[1]["EFC"] + 8.8
+        histories[1]["soh_last_cu"] = 90.
+        for name in ("power_law", "hybrid"):
+            module, pristine = self.loaded[name]
+            states = [copy.deepcopy(pristine), copy.deepcopy(pristine)]
+            for size in range(1, 66, 8):
+                for i, frame in enumerate(histories):
+                    hist = through_json(frame.iloc[:size])
+                    origin = hist["EFC"].iloc[-1]
+                    targets = origin + np.array([6000., 2., 2., 8.8, 1., 12000.])
+                    actual = module.predict(states[i], hist, targets)
+                    expected = module.predict(copy.deepcopy(pristine), hist, targets)
+                    altered = hist.assign(domain_id="foreign", cell_id="other", point_index=-1, soh_pct=-999.)
+                    np.testing.assert_array_equal(expected, module.predict(copy.deepcopy(pristine), altered, targets))
+                    np.testing.assert_array_equal(actual, expected)
+                    self.validate(name, actual, targets, hist, f"cell {i} at {size}")
+                    self.assertEqual(actual[1], actual[2])
+
     def test_packaged_detector_fallback_reports_its_cause(self):
         from unittest.mock import Mock
         module, original = self.loaded["hybrid"]
