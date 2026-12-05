@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.forecast import fitting, fitting_v2, package, protocol, score
+from src.forecast import build, fitting, fitting_v2, package, protocol, score
 from src.forecast.validation import split_cells
 
 SEEDS, FOLDS = (0, 1, 2), 5
@@ -78,13 +78,24 @@ def split_folds(train: pd.DataFrame) -> list[dict]:
 
 
 def all_folds(train: pd.DataFrame) -> list[dict]:
-    return [*split_folds(train), *lodo_folds(train), *cv_folds(train)]
+    locked = build.lockbox_cell_ids()
+    working = train.loc[~train.cell_id.isin(locked)]
+    fixed = split_folds(train)  # reproduce the historical validation IDs before removing training cells
+    for fold in fixed:
+        if locked.intersection(fold["valid"]):
+            raise ValueError(f"{fold['name']}: historical validation intersects the lockbox")
+        fold["train"] = sorted(set(fold["train"]) - locked)
+    return [*fixed, *lodo_folds(working), *cv_folds(working)]
 
 
 def write_fold_data(train: pd.DataFrame, fold: dict, schema: Path, out: Path) -> Path:
     """schema.json + test.parquet of the held-out cells, in the format of the organizers' scorer."""
     folder = out / "data" / fold["name"]
-    if not (folder / "test.parquet").exists():
+    if (folder / "test.parquet").exists():
+        ids = pd.read_parquet(folder / "test.parquet", columns=["cell_id"]).cell_id
+        if set(ids) != set(fold["valid"]):
+            raise ValueError(f"{folder}: cached validation cells differ. Use a fresh output directory.")
+    else:
         folder.mkdir(parents=True, exist_ok=True)
         shutil.copy(schema, folder / "schema.json")
         train[train["cell_id"].isin(fold["valid"])].to_parquet(folder / "test.parquet", index=False)
@@ -109,9 +120,13 @@ def load_cells(data: str) -> dict[str, pd.DataFrame]:
 
 def run_task(task: dict) -> dict:
     out, fold, candidate = Path(task["out"]), task["fold"], task["candidate"]
+    validate_partition(fold)
     result_path = out / "results" / f"{candidate}__{fold['name']}.json"
     if result_path.exists():
-        return json.loads(result_path.read_text(encoding="utf-8"))
+        cached = json.loads(result_path.read_text(encoding="utf-8"))
+        if cached.get("partition") != fold:
+            raise ValueError(f"{result_path}: cached training/validation partition differs or is unknown. Use a fresh output directory.")
+        return cached
     cells = load_cells(task["data"])
     started = time.perf_counter()
     weights = train_weights(candidate, {name: cells[name] for name in fold["train"]})
@@ -131,6 +146,7 @@ def run_task(task: dict) -> dict:
               "by_domain": {short(k): v for k, v in official["mae_by_domain_pts"].items()}, "cells": official["n_cells"], "pairs": official["n_pairs"],
               "train_s": train_seconds, "predict_s": official["inference_seconds"],
               "per_cell": replay.assign(domain=[short(d) for d in replay["domain_id"]]).drop(columns=["domain_id"]).to_dict("records")}
+    result["partition"] = fold
     result_path.parent.mkdir(parents=True, exist_ok=True)
     result_path.write_text(json.dumps(result), encoding="utf-8")
     return result
@@ -169,10 +185,19 @@ def decide(base: dict, cand: dict) -> dict:
             "folds": len(gain), "checks": checks, "accepted": all(checks.values())}
 
 
+def validate_partition(fold: dict) -> None:
+    if not fold or "train" not in fold or "valid" not in fold:
+        raise ValueError("unverified CV partition: use a fresh output directory")
+    train, valid = set(fold["train"]), set(fold["valid"])
+    if train & valid or (train | valid) & build.lockbox_cell_ids():
+        raise ValueError("overlapping or lockbox cells in study partition")
+
+
 def load_results(out: Path) -> dict[str, dict[str, dict]]:
     results: dict[str, dict[str, dict]] = {}
     for path in sorted((out / "results").glob("*.json")):
         item = json.loads(path.read_text(encoding="utf-8"))
+        validate_partition(item.get("partition", {}))
         results.setdefault(item["candidate"], {})[item["fold"]] = item
     return results
 

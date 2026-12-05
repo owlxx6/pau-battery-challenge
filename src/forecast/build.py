@@ -72,6 +72,9 @@ def assemble(out: Path, kit: Path, models: list[str]) -> dict[str, Path]:
 def train_split(split: str, train_cells: dict[str, pd.DataFrame], models: list[str], log=print,
                 detector: str = DEFAULT_DETECTOR) -> dict[str, dict]:
     """Weights of every requested model for one split (`detector`: the detector the hybrid carries)."""
+    if detector == "stress_knn":
+        locked = lockbox_cell_ids()
+        train_cells = {name: frame for name, frame in train_cells.items() if name not in locked}
     weights: dict[str, dict] = {}
     if "mean_rate" in models:
         weights["mean_rate"] = {"rate_points_per_efc": fitting.fit_mean_rate(train_cells)}

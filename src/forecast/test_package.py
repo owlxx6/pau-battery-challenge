@@ -216,6 +216,77 @@ class PackagedFolderTest(unittest.TestCase):
         self.assertIsNone(fresh.detector_error)
 
     # ---- awkward inputs
+    def test_interleaved_cells_cold_start_negative_lag_and_extreme_targets(self):
+        histories = [self.frame[FEATURES].iloc[:65].copy() for _ in range(2)]
+        histories[0][["has_cu", "soh_last_cu", "EFC_last_cu"]] = [False, np.nan, np.nan]
+        histories[1]["EFC_last_cu"] = histories[1]["EFC"] + 8.8
+        histories[1]["soh_last_cu"] = 90.
+        for name in ("power_law", "hybrid"):
+            module, pristine = self.loaded[name]
+            states = [copy.deepcopy(pristine), copy.deepcopy(pristine)]
+            for size in range(1, 66, 8):
+                for i, frame in enumerate(histories):
+                    hist = through_json(frame.iloc[:size])
+                    origin = hist["EFC"].iloc[-1]
+                    targets = origin + np.array([6000., 2., 2., 8.8, 1., 12000.])
+                    actual = module.predict(states[i], hist, targets)
+                    expected = module.predict(copy.deepcopy(pristine), hist, targets)
+                    altered = hist.assign(domain_id="foreign", cell_id="other", point_index=-1, soh_pct=-999.)
+                    np.testing.assert_array_equal(expected, module.predict(copy.deepcopy(pristine), altered, targets))
+                    np.testing.assert_array_equal(actual, expected)
+                    self.validate(name, actual, targets, hist, f"cell {i} at {size}")
+                    self.assertEqual(actual[1], actual[2])
+
+    def test_packaged_detector_fallback_reports_its_cause(self):
+        from unittest.mock import Mock
+        module, original = self.loaded["hybrid"]
+        model = copy.deepcopy(original)
+        model.detector = Mock()
+        model.detector.is_out_of_domain.side_effect = ValueError("invalid calibration")
+        with self.assertWarnsRegex(RuntimeWarning, "invalid calibration"):
+            module.predict(model, self.frame[FEATURES].iloc[:33], np.array([100.]))
+        self.assertTrue(model.out_of_domain)
+
+    def test_private_values_are_never_converted_to_numbers(self):
+        class Private:
+            def __float__(self):
+                raise AssertionError("an inference path accessed a private value")
+
+        history = self.frame[FEATURES].iloc[:41]
+        extra = history.assign(**{k: Private() for k in ("cell_id", "domain_id", "point_index", "soh_pct")})
+        for name in ("hybrid", "power_law"):
+            targets = np.array([80., 140.])
+            np.testing.assert_array_equal(self.predict(name, history, targets), self.predict(name, extra, targets))
+
+    def test_delayed_first_call_uses_same_ood_evidence_as_incremental_worker(self):
+        frame = self.frame[FEATURES].iloc[:81].copy()
+        frame.loc[frame.index[33:], "t_mean"] = 5000.
+        targets = np.array([100., 200.])
+        module, model = self.loaded["hybrid"]
+        streamed, direct = copy.deepcopy(model), copy.deepcopy(model)
+        for size in range(1, len(frame) + 1, 8):
+            expected = module.predict(streamed, frame.iloc[:size], targets)
+        self.assertFalse(streamed.out_of_domain)
+        actual = module.predict(direct, frame, targets)
+        self.assertIs(direct.out_of_domain, streamed.out_of_domain)
+        np.testing.assert_array_equal(actual, expected)
+
+    def test_a_repeated_cu_after_a_gap_is_one_observation_at_stride_eight(self):
+        frame = self.frame[FEATURES].iloc[:17].copy()
+        frame["EFC_last_cu"], frame["soh_last_cu"] = 4., 97.
+        frame.loc[frame.index[8], ["EFC_last_cu", "soh_last_cu"]] = np.nan
+        targets = np.array([45., 110., 400.])
+        for name in ("power_law", "hybrid"):
+            module, model = self.loaded[name]
+            state = copy.deepcopy(model)
+            for size in (1, 9, 17):
+                actual = module.predict(state, frame.iloc[:size], targets)
+            direct = copy.deepcopy(model)
+            expected = module.predict(direct, frame, targets)
+            cache = direct.cache if name == "power_law" else direct.residual.cache
+            self.assertEqual(len(cache.cu_e), 1)
+            np.testing.assert_array_equal(actual, expected)
+
     def validate(self, name: str, out, targets: np.ndarray, history: pd.DataFrame, label: str) -> None:
         out = np.asarray(out, dtype=float)
         where = f"{name} / {label}"

@@ -211,20 +211,21 @@ class CellCacheTest(unittest.TestCase):
         np.testing.assert_array_equal(cache.checkups()[1], former.checkups()[1], err_msg=label)
         self.assertEqual(cache.anchor(), former.anchor(), label)
 
-    def test_check_up_detection_is_the_former_rule_whatever_the_pattern_of_missing_values(self) -> None:
-        """A new check-up is a finite pair that differs from the previous ROW's pair, even when that row had no value."""
+    def test_missing_rows_cannot_duplicate_a_checkup_at_any_batch_boundary(self) -> None:
         rng = np.random.default_rng(7)
         for trial in range(25):
             frame = self.frame.iloc[:120].copy().reset_index(drop=True)
             for column in ("EFC_last_cu", "soh_last_cu"):
                 frame.loc[rng.random(len(frame)) < 0.25, column] = np.nan
             frame.loc[rng.random(len(frame)) < 0.1, "EFC_last_cu"] = frame["EFC_last_cu"].shift(1)  # repeated values around the gaps
-            cache, former, size = CellCache(), FormerCellCache(), 0
+            cache, size = CellCache(), 0
             while size < len(frame):
                 size = min(len(frame), size + int(rng.integers(1, 20)))
                 cache.update(frame.iloc[:size])
-                former.update(frame.iloc[:size])
-                self.assert_same_state(cache, former, f"trial {trial}, {size} rows")
+                pairs = frame.iloc[:size][["EFC_last_cu", "soh_last_cu"]].dropna()
+                distinct = pairs.loc[pairs.ne(pairs.shift()).any(axis=1)]
+                np.testing.assert_array_equal(cache.cu_e, distinct["EFC_last_cu"])
+                np.testing.assert_array_equal(cache.cu_s, distinct["soh_last_cu"])
 
     def test_checkups_are_copies_and_the_cache_arrays_are_never_handed_out(self) -> None:
         cache = CellCache().update(self.frame.iloc[:100])

@@ -9,10 +9,49 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from src.forecast import score, validation
+from src.forecast import cv, score, validation
 
 
 class FixedValidationTest(unittest.TestCase):
+    def test_stress_study_filters_before_fitting_the_physics_and_residual(self):
+        from src.forecast import build
+        frames = {"safe": object(), "reserved": object()}
+        with (
+            patch.object(build, "lockbox_cell_ids", return_value={"reserved"}),
+            patch.object(build.fitting, "prior_entries", return_value={}) as prior,
+            patch.object(build.fitting, "tune_power_law", return_value={}),
+            patch.object(build.fitting, "fit_residual", return_value={}) as residual,
+            patch.object(build, "fit_detector", return_value={}) as detector,
+        ):
+            build.train_split("v1", frames, ["hybrid"], log=lambda *_: None, detector="stress_knn")
+        for fit in (prior, residual, detector):
+            self.assertEqual(set(fit.call_args.args[0]), {"safe"})
+
+    def test_cv_and_lodo_exclude_reserved_cells_and_reject_legacy_caches(self):
+        frame = pd.DataFrame({"cell_id": list("abcdefghijklmnop"), "domain_id": ["x"] * 10 + ["y"] * 6})
+        fixed = cv.split_folds(frame)
+        locked = sorted(set(fixed[0]["train"]) & set(fixed[1]["train"]))[0]
+        with patch.object(cv.build, "lockbox_cell_ids", return_value={locked}):
+            folds = cv.all_folds(frame)
+            for fold in folds:
+                cv.validate_partition(fold)
+                self.assertNotIn(locked, fold["train"] + fold["valid"])
+            self.assertEqual([f["valid"] for f in folds[:2]], [f["valid"] for f in fixed])
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                val = out / "data" / folds[0]["name"]
+                val.mkdir(parents=True)
+                frame.to_parquet(val / "test.parquet")
+                with self.assertRaisesRegex(ValueError, "cached validation"):
+                    cv.write_fold_data(frame, folds[0], out / "schema.json", out)
+                path = out / "results"
+                path.mkdir()
+                (path / "power_law__v1.json").write_text("{}")
+                with self.assertRaisesRegex(ValueError, "cached training"):
+                    cv.run_task({"out": out, "fold": folds[0], "candidate": "power_law"})
+                with self.assertRaisesRegex(ValueError, "unverified"):
+                    cv.load_results(out)
+
     def test_materializes_whole_cells_and_preserves_the_schema(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -41,6 +80,27 @@ class FixedValidationTest(unittest.TestCase):
 
 
 class LockboxGuardTest(unittest.TestCase):
+    def test_known_validation_never_uses_all_cell_weights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "custom_candidate"
+            folder.mkdir()
+            (folder / "weights.json").write_text("{}")
+            for split in ("v1", "v2"):
+                with self.assertRaisesRegex(FileNotFoundError, f"weights_{split}"):
+                    score.evaluate(folder, split, Path("missing.py"), Path(tmp))
+
+    def test_mixed_or_renamed_validation_is_rejected_before_loading_model(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(score.build, "lockbox_cell_ids", return_value={"reserved"}):
+            folder = Path(tmp) / "v1"
+            folder.mkdir()
+            parquet = folder / "test.parquet"
+            pd.DataFrame({"cell_id": ["allowed", "reserved"]}).to_parquet(parquet)
+            with self.assertRaisesRegex(ValueError, "lockbox"):
+                score.run_official(Path("kit.py"), folder, Path("submission.py"), folder / "report.json")
+            alias = parquet.rename(folder / "renamed.parquet")
+            with self.assertRaisesRegex(ValueError, "lockbox"):
+                score.replay_folder(Path("missing.py"), alias)
+
     def test_direct_and_cli_entry_points_refuse_to_start_without_final(self):
         with patch.object(score.subprocess, "run") as run:
             with self.assertRaisesRegex(ValueError, "--final"):
