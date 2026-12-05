@@ -30,25 +30,39 @@ def load_model() -> Model:
     return Model(load_json(Path(__file__).resolve().parent / "weights.json"))
 
 
+def regression_terms(cache: CellCache, e: np.ndarray, s: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """X'X and X'y of the log-log regression of the check-ups. They only change when a check-up is added, so the cache keeps them."""
+    terms = cache.memo.get("power_law_terms")
+    if terms is None:
+        X = np.c_[np.ones(len(e)), np.log(np.maximum(e, 1.0))]
+        y = np.log(np.maximum(100.0 - s, SOH_FLOOR))
+        terms = cache.memo["power_law_terms"] = (X.T @ X, X.T @ y)
+    return terms
+
+
 def posterior(model: Model, cache: CellCache) -> tuple[float, float]:
     """(log b, c) of the cell: Gaussian posterior mean given its check-ups and the stress-conditioned prior."""
     descriptor = cache.descriptor()
-    mean, cov = model.prior.theta_prior(descriptor)
+    w = model.prior.weights(descriptor)  # once for both priors
+    mean, cov = model.prior.theta_prior(descriptor, w)
     precision = np.linalg.inv(cov * model.strength)
-    noise = model.noise_scale * max(model.prior.noise_prior(descriptor), 1e-4)
+    noise = model.noise_scale * max(model.prior.noise_prior(descriptor, w), 1e-4)
     e, s = cache.checkups()
     A, b = precision.copy(), precision @ mean
     if len(e):
-        X = np.c_[np.ones(len(e)), np.log(np.maximum(e, 1.0))]
-        y = np.log(np.maximum(100.0 - s, SOH_FLOOR))
-        A += X.T @ X / noise
-        b += X.T @ y / noise
+        xtx, xty = regression_terms(cache, e, s)
+        A += xtx / noise
+        b += xty / noise
     log_b, c = np.linalg.solve(A, b)
-    return float(log_b), float(np.clip(c, model.c_min, model.c_max))
+    return float(log_b), min(max(float(c), model.c_min), model.c_max)
 
 
 def curve(model: Model, cache: CellCache, target_efc) -> np.ndarray:
-    log_b, c = posterior(model, cache)
+    return curve_from_posterior(cache, target_efc, *posterior(model, cache))
+
+
+def curve_from_posterior(cache: CellCache, target_efc, log_b: float, c: float) -> np.ndarray:
+    """The forecast curve for (log b, c) already computed by posterior(): callers that need both compute the posterior once."""
     scale = np.exp(log_b)
     return curve_from_decay(cache, target_efc, lambda z: scale * np.maximum(z, 1.0) ** c)
 
@@ -56,4 +70,4 @@ def curve(model: Model, cache: CellCache, target_efc) -> np.ndarray:
 def predict(model: Model, history_df, target_efc) -> np.ndarray:
     cache = model.cache.update(history_df)
     prediction = make_monotone(target_efc, curve(model, cache, target_efc))
-    return np.minimum(prediction, np.clip(cache.anchor()[1], 0.0, 100.0))
+    return np.minimum(prediction, min(max(cache.anchor()[1], 0.0), 100.0))
