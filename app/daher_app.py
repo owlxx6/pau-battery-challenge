@@ -32,7 +32,7 @@ BORNES_HORIZON = [50, 150, 300, 700, 1500]
 MARGES_DEFAUT = [0.7, 1.2, 1.8, 2.3, 3.8, 8.5]
 SEUIL_LOINTAIN = 1000  # cycles d'usage au-delà desquels on conseille de remesurer
 
-st.set_page_config(page_title="Santé de batterie : prévision", page_icon="🔋", layout="wide")
+st.set_page_config(page_title="Santé de batterie : prévision", layout="wide")
 
 
 # ---------------------------------------------------------------- apparence
@@ -60,8 +60,8 @@ def style_graphique():
 
 
 def bandeaux(voit: str, retenir: str) -> None:
-    st.info(f"**Ce que vous voyez :** {voit}", icon="👀")
-    st.success(f"**À retenir :** {retenir}", icon="💡")
+    st.info(f"**Ce que vous voyez :** {voit}")
+    st.success(f"**À retenir :** {retenir}")
 
 
 # ---------------------------------------------------------------- utilitaires
@@ -183,7 +183,7 @@ def prevision(jeu: str, cell_id: str, ligne_origine: int) -> dict:
 
 # ---------------------------------------------------------------- pages
 def page_accueil() -> None:
-    st.title("🔋 Prévoir la santé d'une batterie")
+    st.title("Prévoir la santé d'une batterie")
     scores, frugalite = scores_officiels(), lire_csv(str(DEFENCE / "frugality.csv"))
     pl, ref = ligne(scores, model="power_law", split="v2"), ligne(scores, model="mean_rate", split="v2")
     pl_frugal = ligne(frugalite, model="power_law")
@@ -222,7 +222,7 @@ def page_accueil() -> None:
 
 
 def pour_les_curieux(res: dict, part: float, niveau: str) -> None:
-    with st.expander("🔬 Pour les curieux"):
+    with st.expander("Pour les curieux"):
         st.markdown(
             f"- **Courbe d'usure :** santé = 100 − b × EFC^c, avec **b = {fr(res['b'], 4)}** et **c = {fr(res['c'], 3)}**.\n"
             f"- **Contrôles de capacité connus :** {res['n_checkups']}.\n"
@@ -238,7 +238,7 @@ def fixer(cle: str, valeur: float) -> None:
 
 
 def page_prevision() -> None:
-    st.title("📈 Prévision interactive")
+    st.title("Prévision interactive")
     bandeaux("Une batterie réelle (gris) et la prévision de notre modèle (bleu), faite avec ce que l'on savait au moment choisi.",
              "Plus on prévoit loin, plus la marge d'erreur (orange) grandit : il faut remesurer la batterie régulièrement.")
     if not SUBMISSION.exists():
@@ -265,11 +265,11 @@ def page_prevision() -> None:
 
     st.markdown("**Jusqu'où on connaît la batterie ?** Choisissez le moment présent, ou un repère :")
     b1, b2, b3, _ = st.columns([1, 1, 1, 2])
-    b1.button("🌱 Début de vie", on_click=fixer, args=(cle, arrondi(bas + 0.1 * (haut - bas))), use_container_width=True,
+    b1.button("Début de vie", on_click=fixer, args=(cle, arrondi(bas + 0.1 * (haut - bas))), use_container_width=True,
               help="On ne connaît que le tout début de la vie de la batterie : la prévision est la plus difficile.")
-    b2.button("⚖️ Milieu de vie", on_click=fixer, args=(cle, arrondi(bas + 0.5 * (haut - bas))), use_container_width=True,
+    b2.button("Milieu de vie", on_click=fixer, args=(cle, arrondi(bas + 0.5 * (haut - bas))), use_container_width=True,
               help="On connaît la moitié de la durée de vie : la prévision a déjà de quoi s'appuyer.")
-    b3.button("⚠️ Avant le genou", on_click=fixer, args=(cle, arrondi((genou - 300) if genou else bas + 0.8 * (haut - bas))),
+    b3.button("Avant le genou", on_click=fixer, args=(cle, arrondi((genou - 300) if genou else bas + 0.8 * (haut - bas))),
               use_container_width=True,
               help="Juste avant l'accélération brutale de l'usure en fin de vie : le cas le plus délicat pour notre courbe.")
     st.session_state.setdefault(cle, arrondi(bas + 0.25 * (haut - bas)))
@@ -313,7 +313,7 @@ def page_prevision() -> None:
     if genou is not None and genou > efc[ligne_origine]:
         st.info("**Le genou de fin de vie.** Après l'origine, la vraie courbe (gris) plonge brusquement : c'est le « genou », une accélération soudaine de l'usure "
                 "en fin de vie. Notre courbe est volontairement régulière et ne le modélise pas : elle ne peut pas l'anticiper. "
-                "C'est pourquoi la prévision reste au-dessus de la réalité à ce moment, et pourquoi il faut remesurer.", icon="📉")
+                "C'est pourquoi la prévision reste au-dessus de la réalité à ce moment, et pourquoi il faut remesurer.")
 
     part = res["part_prior"]
     niveau = "forte" if part > 0.97 else "moyenne" if part > 0.90 else "faible"
@@ -340,7 +340,7 @@ def parser_cv() -> dict | None:
 
 
 def page_scores() -> None:
-    st.title("🏆 Scores")
+    st.title("Scores")
     bandeaux("L'erreur moyenne de trois méthodes sur des batteries qu'elles n'ont jamais vues (plus bas = mieux).",
              "Notre modèle fait environ 6 fois moins d'erreur que la méthode simple, sur les deux jeux de test.")
     scores = scores_officiels()
@@ -387,7 +387,7 @@ def page_scores() -> None:
 
 
 def page_securite() -> None:
-    st.title("🛡️ Sécurité")
+    st.title("Sécurité")
     bandeaux("Combien le modèle se trompe dans le sens dangereux (croire la batterie en meilleure santé qu'elle n'est), selon la distance de la prévision.",
              "Au-delà de ~1 000 cycles d'usage (EFC), remesurer la batterie.")
     bias = lire_csv(str(BIAS / "bias_breakdown.csv"))
@@ -431,7 +431,7 @@ def page_securite() -> None:
 
 
 def page_sobriete() -> None:
-    st.title("🌱 Sobriété")
+    st.title("Sobriété")
     frugalite = lire_csv(str(DEFENCE / "frugality.csv"))
     pl = ligne(frugalite, model="power_law")
     retenir = "Notre modèle est léger et rapide à apprendre."
@@ -459,7 +459,7 @@ def page_sobriete() -> None:
                "Le modèle hybride est plus précis sur v1 mais pèse 14 fois plus lourd et s'apprend près de 4 fois plus longtemps.")
 
 
-PAGES = {"🏠 Accueil": page_accueil, "📈 Prévision interactive": page_prevision, "🏆 Scores": page_scores,
-         "🛡️ Sécurité": page_securite, "🌱 Sobriété": page_sobriete}
+PAGES = {"Accueil": page_accueil, "Prévision interactive": page_prevision, "Scores": page_scores,
+         "Sécurité": page_securite, "Sobriété": page_sobriete}
 page = st.sidebar.radio("Navigation", list(PAGES), help="Choisissez la page à afficher.")
 PAGES[page]()
