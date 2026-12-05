@@ -416,7 +416,7 @@ class BuildTest(unittest.TestCase):
 
 class ShippedCodeTest(unittest.TestCase):
     def test_submission_code_imports_numpy_and_its_own_modules_only(self) -> None:
-        allowed = {"json", "pathlib", "numpy", "common", "power_law", "src"}  # 'src' only inside the repo-package fallback
+        allowed = {"json", "math", "pathlib", "numpy", "common", "power_law", "src"}  # 'src' only inside the repo-package fallback
         root = Path(__file__).resolve().parent
         for relative in SHIPPED:
             tree = ast.parse((root / relative).read_text(encoding="utf-8"))

@@ -46,14 +46,18 @@ def pair_features(model: Model, cache: CellCache, target_efc) -> tuple[np.ndarra
     horizon_anchor = np.maximum(t - anchor_e, 0.0)
     rate_last2 = float(max((s[-2] - s[-1]) / (e[-1] - e[-2]), 0.0)) if len(e) > 1 and e[-1] > e[-2] else 0.0
     rate_all = float(max((s[0] - s[-1]) / (e[-1] - e[0]), 0.0)) if len(e) > 1 and e[-1] > e[0] else 0.0
-    n = len(t)
-    columns = [t - cache.origin_efc, horizon_anchor, np.log1p(horizon_anchor), np.full(n, cache.staleness()), np.full(n, float(len(e))),
-               np.full(n, anchor_s), np.full(n, anchor_e), np.full(n, cache.origin_efc), np.full(n, cache.age_days), anchor_s - base, base,
-               np.full(n, log_b), np.full(n, c), np.full(n, rate_last2), np.full(n, rate_all)]
-    columns += [np.full(n, v) for v in cache.descriptor()]
+    features = np.empty((len(t), len(FEATURE_NAMES)))  # columns in the order of FEATURE_NAMES; the others are constant over the targets
+    features[:, 0] = t - cache.origin_efc
+    features[:, 1] = horizon_anchor
+    features[:, 2] = np.log1p(horizon_anchor)
+    features[:, 3:9] = cache.staleness(), float(len(e)), anchor_s, anchor_e, cache.origin_efc, cache.age_days
+    features[:, 9] = anchor_s - base
+    features[:, 10] = base
+    features[:, 11:15] = log_b, c, rate_last2, rate_all
+    features[:, 15:] = cache.descriptor()
     # Rounded on purpose: the scorer sends rows through JSON (15 decimals), and several cells share exact values (same check-up
     # schedule), so a tree threshold can sit exactly on a value. 1e-15 of transport noise must never flip a split.
-    return np.round(np.column_stack(columns), FEATURE_DECIMALS), base
+    return np.round(features, FEATURE_DECIMALS), base
 
 
 def predict(model: Model, history_df, target_efc) -> np.ndarray:

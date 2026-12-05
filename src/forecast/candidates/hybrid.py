@@ -65,5 +65,5 @@ def predict(model: Model, history_df, target_efc) -> np.ndarray:
         prediction = residual_ml.predict(model.residual, history_df, target_efc)
 
     # Apply the same cap even when a target precedes the last check-up.
-    ceiling = np.clip(model.residual.cache.anchor()[1], 0.0, 100.0)
+    ceiling = min(max(model.residual.cache.anchor()[1], 0.0), 100.0)
     return np.clip(prediction, 0.0, ceiling)
