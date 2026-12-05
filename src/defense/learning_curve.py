@@ -4,7 +4,7 @@
 
 For each split (v1: new cells of the known domains; v2: held-out domains, models fitted on b346 only) power_law is fitted by its unchanged
 procedure (src.forecast.build.train_split) on 25, 50, 75 and 100 % of the split's training cells, drawn as whole cells and stratified by
-domain (src.defense.data_curve.stratified_draw), with 3 seeds for the partial fractions; 100 % is a single fit. Every fit is scored by the
+domain (stratified_draw below), with 3 seeds for the partial fractions; 100 % is a single fit. Every fit is scored by the
 organizers' unmodified evaluate_future_soh.py on data/valid/<split>. The 15 lockbox cells (configs/validation_cells/lockbox.json) are taken
 out of every training pool, so the 100 % point is the split's training cells without them (90 cells for v1, 100 for v2) and differs a little
 from the official score of the submission, whose weights saw 105 / 115 cells. Writes learning_curve_runs.csv and learning_curve.csv.
@@ -20,7 +20,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.defense.data_curve import stratified_draw
 from src.forecast import build, protocol, score
 from src.forecast.validation import split_cells
 
@@ -28,6 +27,27 @@ FRACTIONS = (0.25, 0.50, 0.75, 1.00)
 SEEDS = (0, 1, 2)
 SPLITS = ("v1", "v2")
 _CELLS: dict[str, dict[str, pd.DataFrame]] = {}
+
+
+# Taken unchanged from the former src/defense/data_curve.py (irieange2003-cyber), which is removed; test_defence.py pins its draws.
+def stratified_draw(train_cells: list[str], domain: pd.Series, n: int, rng: np.random.Generator) -> list[str]:
+    """n cells out of train_cells, each domain keeping its share (largest remainders), at least one per domain when n allows."""
+    groups = {d: sorted(c for c in train_cells if domain[c] == d) for d in sorted(domain[train_cells].unique())}
+    total = len(train_cells)
+    quota = {d: n * len(cells) / total for d, cells in groups.items()}
+    count = {d: int(np.floor(q)) for d, q in quota.items()}
+    if n >= len(groups):
+        for d in groups:
+            count[d] = max(count[d], 1)
+    while sum(count.values()) > n:
+        d = max((d for d in count if count[d] > 1), key=lambda d: count[d] - quota[d])
+        count[d] -= 1
+    for d in sorted(groups, key=lambda d: quota[d] - count[d], reverse=True):
+        if sum(count.values()) >= n:
+            break
+        if count[d] < len(groups[d]):
+            count[d] += 1
+    return sorted(c for d, cells in groups.items() for c in rng.choice(cells, size=min(count[d], len(cells)), replace=False))
 
 
 def training_pool(frame: pd.DataFrame, split: str) -> list[str]:

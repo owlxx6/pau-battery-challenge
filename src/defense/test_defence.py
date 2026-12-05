@@ -180,6 +180,26 @@ def fake_sizes() -> dict:
     return {model: {"weights_kb": 1.0 + 100.0 * (model == "hybrid"), "code_kb": 2.0} for model in frugality.MODELS}
 
 
+class StratifiedDrawTest(unittest.TestCase):
+    pool = [f"c{i:02d}" for i in range(40)]
+    domain = pd.Series(["a"] * 30 + ["b"] * 6 + ["c"] * 4, index=pool)
+
+    def test_the_draws_are_those_of_the_function_it_was_moved_from(self) -> None:
+        # recorded with the former src/defense/data_curve.py before it was removed: the learning curve keeps its draws
+        self.assertEqual(learning_curve.stratified_draw(self.pool, self.domain, 10, np.random.default_rng(7)),
+                         ["c06", "c15", "c17", "c21", "c23", "c24", "c26", "c27", "c34", "c36"])
+        self.assertEqual(learning_curve.stratified_draw(self.pool, self.domain, 25, np.random.default_rng(3)),
+                         ["c00", "c01", "c02", "c03", "c04", "c06", "c07", "c09", "c11", "c13", "c14", "c15", "c17", "c19", "c20", "c21", "c22", "c24", "c29",
+                          "c31", "c32", "c33", "c35", "c37", "c38"])
+
+    def test_a_draw_has_the_asked_size_whole_distinct_cells_and_every_domain_when_it_can(self) -> None:
+        for n in (3, 7, 20, 40):
+            got = learning_curve.stratified_draw(self.pool, self.domain, n, np.random.default_rng(n))
+            self.assertEqual((len(got), len(set(got)), got == sorted(got)), (n, n, True))
+            self.assertTrue(set(got) <= set(self.pool))
+            self.assertEqual(set(self.domain[got]), {"a", "b", "c"})
+
+
 STUB_SCORER = textwrap.dedent('''
     import json, subprocess, sys, time
     if sys.argv[1:2] == ["--worker"]:  # the scorer's own command line holds "--worker" too, after "--": only the worker has it first
