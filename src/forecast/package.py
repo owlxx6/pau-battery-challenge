@@ -32,7 +32,10 @@ SUBMISSION_FILES = {"submission.py", "requirements.txt", "weights.json"}
 LOCAL_DIRECTORIES = (build.CODE / "candidates", build.CODE)  # where the modules a candidate imports live
 # Parts of a helper module that the submission never calls (fitting, diagnostics, command line, which also need pandas and src):
 # left out of the single file. Everything that stays is copied unchanged.
-NOT_FOR_INFERENCE = {"ood": {"fit", "evaluate", "main", "_weighted_quantile"}}
+NOT_FOR_INFERENCE = {
+    "ood": {"fit", "evaluate", "main", "_weighted_quantile"},
+    "ood_stress": {"fit", "fit_descriptors"},
+}
 # every candidate starts with "try: from common import ... / except ImportError: from src.forecast... import ..." (repo vs folder)
 FALLBACK = re.compile(r"^try:\n((?:    .*\n)+?)except ImportError:[^\n]*\n(?:    .*\n)+", re.MULTILINE)
 

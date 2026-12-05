@@ -253,6 +253,8 @@ class PackagedStressHybridTest(unittest.TestCase):
         self.assertEqual(len(package.smoke_test(self.folder)), 3)
 
     def test_the_inlined_detector_classifies_like_the_repository_detector(self) -> None:
+        self.assertFalse(hasattr(self.module.ood_stress, "fit"))
+        self.assertFalse(hasattr(self.module.ood_stress, "fit_descriptors"))
         inlined, original = self.module.ood_stress.StressDetector(self.weights["ood"]), ood_stress.StressDetector(self.weights["ood"])
         frame = self.cells["cell_09"][FEATURES]
         for rows in (0, 1, 33, 61, 140):
