@@ -97,8 +97,9 @@ def evaluate(folder: Path, split: str, evaluator: Path, valid: Path, *, final: b
         raise ValueError("use the smoke command path for an execution check without metrics")
     lockbox = is_lockbox(valid_dir)
     weights = folder / ("weights_lockbox.json" if lockbox else f"weights_{split}.json")
-    if lockbox and not weights.is_file():
-        raise FileNotFoundError(f"{weights}: lockbox requires weights fitted without its cells")
+    fitted = folder.name in {"mean_rate", "per_cell_rate", "power_law", "residual_ml", "hybrid"} or (folder / "weights.json").is_file()
+    if (lockbox or (split in ("v1", "v2") and fitted)) and not weights.is_file():
+        raise FileNotFoundError(f"{weights}: held-out scoring requires weights fitted without the validation cells")
     with tempfile.TemporaryDirectory(prefix="forecast_score_") as tmp:
         copy_dir = Path(tmp) / folder.name
         shutil.copytree(folder, copy_dir, ignore=shutil.ignore_patterns("__pycache__", "weights_*.json"))

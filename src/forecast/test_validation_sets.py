@@ -66,6 +66,15 @@ class FixedValidationTest(unittest.TestCase):
 
 
 class LockboxGuardTest(unittest.TestCase):
+    def test_known_validation_never_uses_all_cell_weights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "custom_candidate"
+            folder.mkdir()
+            (folder / "weights.json").write_text("{}")
+            for split in ("v1", "v2"):
+                with self.assertRaisesRegex(FileNotFoundError, f"weights_{split}"):
+                    score.evaluate(folder, split, Path("missing.py"), Path(tmp))
+
     def test_mixed_or_renamed_validation_is_rejected_before_loading_model(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(score.build, "lockbox_cell_ids", return_value={"reserved"}):
             folder = Path(tmp) / "v1"
