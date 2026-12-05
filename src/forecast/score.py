@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.forecast import protocol
+from src.forecast import build, protocol
 
 BUCKET_COLUMNS = [f"mae_{label}" for label, _, _ in protocol.BUCKETS]
 TOLERANCE = 1e-6
@@ -34,12 +34,17 @@ def short(domain: str) -> str:
     return domain.removeprefix("domain_")[:4]
 
 
-def is_lockbox(valid_dir: Path) -> bool:
-    return "lockbox" in {valid_dir.name.casefold(), valid_dir.resolve().name.casefold()}
+def is_lockbox(valid_dir: Path, parquet: Path | None = None) -> bool:
+    if "lockbox" in {valid_dir.name.casefold(), valid_dir.resolve().name.casefold()}:
+        return True
+    parquet = parquet or valid_dir / "test.parquet"
+    return parquet.is_file() and not build.lockbox_cell_ids().isdisjoint(
+        pd.read_parquet(parquet, columns=["cell_id"]).cell_id.unique()
+    )
 
 
-def require_final(valid_dir: Path, final: bool) -> None:
-    if not final and is_lockbox(valid_dir):
+def require_final(valid_dir: Path, final: bool, parquet: Path | None = None) -> None:
+    if not final and is_lockbox(valid_dir, parquet):
         raise ValueError("lockbox is reserved for final evaluation. Pass --final to the score command.")
 
 
@@ -67,7 +72,7 @@ def run_official(evaluator: Path, valid_dir: Path, submission: Path, report: Pat
 
 def replay_folder(submission: Path, test_parquet: Path, *, final: bool = False) -> dict:
     """In-process replay of the same loop on the same cells: error by horizon bucket."""
-    require_final(test_parquet.parent, final)
+    require_final(test_parquet.parent, final, test_parquet)
     sys.path.insert(0, str(submission.parent))
     try:
         spec = importlib.util.spec_from_file_location(f"submission_{abs(hash(str(submission)))}", submission)

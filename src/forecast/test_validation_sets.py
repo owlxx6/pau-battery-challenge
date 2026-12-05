@@ -66,6 +66,18 @@ class FixedValidationTest(unittest.TestCase):
 
 
 class LockboxGuardTest(unittest.TestCase):
+    def test_mixed_or_renamed_validation_is_rejected_before_loading_model(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(score.build, "lockbox_cell_ids", return_value={"reserved"}):
+            folder = Path(tmp) / "v1"
+            folder.mkdir()
+            parquet = folder / "test.parquet"
+            pd.DataFrame({"cell_id": ["allowed", "reserved"]}).to_parquet(parquet)
+            with self.assertRaisesRegex(ValueError, "lockbox"):
+                score.run_official(Path("kit.py"), folder, Path("submission.py"), folder / "report.json")
+            alias = parquet.rename(folder / "renamed.parquet")
+            with self.assertRaisesRegex(ValueError, "lockbox"):
+                score.replay_folder(Path("missing.py"), alias)
+
     def test_direct_and_cli_entry_points_refuse_to_start_without_final(self):
         with patch.object(score.subprocess, "run") as run:
             with self.assertRaisesRegex(ValueError, "--final"):

@@ -29,7 +29,7 @@ import pandas as pd
 import psutil
 
 from src.defense.records import submission_for
-from src.forecast import build, package, protocol
+from src.forecast import build, package, protocol, score
 from src.forecast.validation import split_cells
 
 MODELS = ("mean_rate", "power_law", "hybrid")
@@ -68,6 +68,7 @@ def cpu_name() -> str:
 
 def monitored_official_run(evaluator: Path, valid_dir: Path, submission: Path, report: Path) -> dict:
     """One run of the organizers' scorer on a split, with the worker's RAM and CPU sampled while it runs (the command of src.forecast.score)."""
+    score.require_final(valid_dir, False)
     command = [sys.executable, "-I", "-B", str(evaluator), "--data-dir", str(valid_dir), "--report", str(report), "--",
                sys.executable, "-I", "-B", str(evaluator), "--worker", str(submission)]
     worker_peak = scorer_peak = 0
