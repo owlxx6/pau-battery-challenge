@@ -56,7 +56,7 @@ def load_model() -> Model:
 def predict(model: Model, history_df, target_efc) -> np.ndarray:
     if model.detector is not None and model.out_of_domain is None and len(history_df) >= MIN_DETECTOR_ROWS:
         try:
-            decision = model.detector.is_out_of_domain(history_df.copy())
+            decision = model.detector.is_out_of_domain(history_df.iloc[:MIN_DETECTOR_ROWS].copy())
             if not isinstance(decision, (bool, np.bool_)):
                 raise TypeError(f"expected a boolean detector decision, got {decision!r}")
             model.out_of_domain = bool(decision)

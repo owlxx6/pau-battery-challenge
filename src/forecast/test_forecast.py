@@ -168,7 +168,7 @@ class ModelContractTest(unittest.TestCase):
 
             def is_out_of_domain(self, history_df) -> bool:
                 self.history_sizes.append(len(history_df))
-                return np.bool_(len(history_df) == 33)
+                return np.bool_(True)
 
         weights = self.weights["residual_ml"]
         history = self.cells["cell_03"][FEATURES]
@@ -189,13 +189,13 @@ class ModelContractTest(unittest.TestCase):
         self.assertEqual(routed.detector.history_sizes, [33])
         self.assertEqual(pristine.detector.history_sizes, [])
 
-        in_domain = copy.deepcopy(pristine)
+        delayed = copy.deepcopy(pristine)
         for size in (41, 49):
             prefix = history.iloc[:size]
-            expected = residual_ml.predict(residual_ml.Model(weights), prefix, targets)
-            np.testing.assert_array_equal(hybrid.predict(in_domain, prefix, targets), expected)
-        self.assertIs(in_domain.out_of_domain, False)
-        self.assertEqual(in_domain.detector.history_sizes, [41])
+            expected = power_law.predict(power_law.Model(weights["power_law"]), prefix, targets)
+            np.testing.assert_array_equal(hybrid.predict(delayed, prefix, targets), expected)
+        self.assertIs(delayed.out_of_domain, True)
+        self.assertEqual(delayed.detector.history_sizes, [33])
 
     def test_hybrid_load_model_without_detector_weights_defaults_to_power_law(self) -> None:
         weights = self.weights["residual_ml"]

@@ -216,6 +216,19 @@ class PackagedFolderTest(unittest.TestCase):
         self.assertIsNone(fresh.detector_error)
 
     # ---- awkward inputs
+    def test_delayed_first_call_uses_same_ood_evidence_as_incremental_worker(self):
+        frame = self.frame[FEATURES].iloc[:81].copy()
+        frame.loc[frame.index[33:], "t_mean"] = 5000.
+        targets = np.array([100., 200.])
+        module, model = self.loaded["hybrid"]
+        streamed, direct = copy.deepcopy(model), copy.deepcopy(model)
+        for size in range(1, len(frame) + 1, 8):
+            expected = module.predict(streamed, frame.iloc[:size], targets)
+        self.assertFalse(streamed.out_of_domain)
+        actual = module.predict(direct, frame, targets)
+        self.assertIs(direct.out_of_domain, streamed.out_of_domain)
+        np.testing.assert_array_equal(actual, expected)
+
     def test_a_repeated_cu_after_a_gap_is_one_observation_at_stride_eight(self):
         frame = self.frame[FEATURES].iloc[:17].copy()
         frame["EFC_last_cu"], frame["soh_last_cu"] = 4., 97.
