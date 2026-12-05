@@ -7,12 +7,14 @@ import numpy as np
 try:
     from common import load_json
     from ood import OODDetector
+    from ood_stress import StressDetector, is_stress_weights
     import power_law
     import residual_ml
 except ImportError:
     from src.forecast.common import load_json
     from src.forecast.candidates import power_law, residual_ml
     from src.forecast.ood import OODDetector
+    from src.forecast.ood_stress import StressDetector, is_stress_weights
 
 
 MIN_DETECTOR_ROWS = 33
@@ -25,8 +27,10 @@ class Detector(Protocol):
 
 
 class OODAdapter:
+    """The detector the weights were fitted for: the stress detector (ood_stress.py) when they say so, else the one of ood.py."""
+
     def __init__(self, weights: dict) -> None:
-        self.detector = OODDetector(weights)
+        self.detector = StressDetector(weights) if is_stress_weights(weights) else OODDetector(weights)
 
     def is_out_of_domain(self, history_df) -> bool:
         return self.detector.classify(history_df)["is_ood"]
