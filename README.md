@@ -33,7 +33,7 @@ python -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt         (macOS / Linux)
 ```
 
-Seuls `src/`, `app/`, `configs/` et `requirements.txt` sont suivis (plus quelques fichiers de résultats listés ci-dessus). Les données et les résultats restent en local : voir `configs/HOWTO.txt` pour les lignes à ajouter à `.git/info/exclude` après un clone. Les données Daher se placent dans `data/raw/daher/` (jamais dans git).
+Seuls `src/`, `app/`, `configs/` et `requirements.txt` sont suivis (plus quelques fichiers de résultats listés ci-dessus). Les données et les résultats restent en local : voir `configs/HOWTO.txt` pour les lignes à ajouter à `.git/info/exclude` après un clone. Les données Daher se placent dans `data/raw/daher/` (jamais dans git). Les commandes de `configs/HOWTO.txt` qui citent `src.run` concernent le prototype NASA archivé.
 
 ## Lancer l'application de démonstration
 
@@ -41,7 +41,7 @@ Seuls `src/`, `app/`, `configs/` et `requirements.txt` sont suivis (plus quelque
 .venv\Scripts\python -m streamlit run app/daher_app.py
 ```
 
-Cinq pages : accueil, prévision interactive, scores, sécurité, sobriété. La page « Prévision interactive » a besoin de `data/valid/` (jeux v1 et v2, en local). L'ancienne application du banc d'essai est `app/app.py`.
+Cinq pages : accueil, prévision interactive, scores, sécurité, sobriété. La page « Prévision interactive » a besoin de `data/valid/` (jeux v1 et v2, en local). L'ancienne application du prototype NASA est archivée (`archive/nasa_prototype/app.py`).
 
 ## Lancer les tests
 
@@ -77,13 +77,13 @@ Cinq pages : accueil, prévision interactive, scores, sécurité, sobriété. La
 |---|---|
 | `src/forecast/` | Modèle `power_law`, a priori KIT (`kit_prior.py`), validation croisée (`cv.py`), packaging (`package.py`), contrôle serveur (`server_check.py`), pistes `hybrid` / `residual_ml`, tests |
 | `src/defense/` | Courbes d'apprentissage, précision par horizon, sobriété, `documentation.py` (génère `documentation.pdf`) |
-| `src/` (racine) | Banc d'essai historique : `run.py`, `models.py`, `features.py`, `cascade.py`, `eda.py`… et leurs tests |
-| `app/` | `daher_app.py` (démo, Streamlit), `app.py` (banc d'essai) |
+| `src/` (racine) | Extensions du banc d'essai encore testées : `features.py`, `models.py`, `plugins/`, `adapters/`, `daher_eda.py` |
+| `app/` | `daher_app.py` (démo, Streamlit) |
 | `configs/` | Gabarits de configuration, `HOWTO.txt`, listes de cellules de validation |
 | `docs/` | Pré-enregistrement du prior KIT, audit des prévisions |
 | `results/` | Quelques tableaux de résultats suivis (scores, biais, rapport lockbox) |
 | `submissions_final/`, `submissions_candidates/` | Dossiers de soumission (v1.1 et A) |
-| `archive/` | Anciens scripts non utilisés (`figures.py`, `pairs.py`), gardés pour mémoire |
+| `archive/` | **archive/ = premier prototype NASA, non utilisé par le modèle soumis** (`archive/nasa_prototype/` : `run.py`, `cascade.py`, `curve.py`, `eda.py`, ancienne application… et leurs tests), plus deux anciens scripts de défense (`figures.py`, `pairs.py`). Pytest ne les collecte pas. |
 
 ## Données publiques et crédit
 
